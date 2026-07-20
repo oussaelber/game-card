@@ -20,6 +20,9 @@ public:
     // Trap cards placed on the field (max 2)
     std::vector<std::unique_ptr<Card>> traps;
 
+    // Maximum monster on filed
+    static constexpr int MAX_MONSTERS = 3;
+
     // Maximum traps allowed on field
     static constexpr int MAX_TRAPS = 2;
 
@@ -48,8 +51,9 @@ public:
         return true;
     }
 
-    // Summons a monster onto the field
-    void summonMonster(std::unique_ptr<Card> monster) {
+    void summonMonster(std::unique_ptr<Card> monster){
+        //chek field limit before summonig
+        if(static_cast<int>(field.size())>=MAX_MONSTERS) return;
         field.push_back(std::move(monster));
     }
 
