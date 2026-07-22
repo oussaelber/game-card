@@ -76,11 +76,21 @@ public:
             beginTurn(player1);
             printState();
             if (checkGameOver()) break;
+            // Stop if both deks are empty
+            if (player1.deck.isEmpty() && player2.deck.isEmpty()){
+                std::cout<< "Both decks are empty - Draw!\n";
+                break;
+            }
 
             //player 2 turn
             beginTurn(player2);
             printState();
             if(checkGameOver()) break;
+            // same for second player
+            if (player1.deck.isEmpty() && player2.deck.isEmpty()){
+                std::cout<< "Both decks are empty - Draw!\n";
+                break;
+            }
 
             currentTurn++;
         }

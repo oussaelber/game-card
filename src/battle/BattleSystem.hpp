@@ -13,25 +13,27 @@ public:
         int damage = static_cast<int>(attackerCard.attack*multiplier);
 
         //chek if defender has an active trap to activate
-        if(!defender.traps.empty()){
-            auto& trap=defender.traps.front();
-            TrapResult result= AbilitySystem::executeTrap(
-                trap->specialAbility, defender, attacker, damage
-            );
+        if (!defender.traps.empty()) {
+            auto& trap = defender.traps.front();
+            AttackDefenseCard* trapCard = dynamic_cast<AttackDefenseCard*>(trap.get());
 
-            //traps are single use, remove after activation
-            defender.traps.erase(defender.traps.begin());
-            
-            if(result.blocked){
-                if(result.reflected){
-                    //damage bounces back to the attacker's monster
-                    applyDamageToMonster(attacker,attackerCard,damage);
+            if (trapCard) {
+                TrapResult result = AbilitySystem::executeTrap(
+                    trapCard->specialAbility, defender, attacker, damage
+                );
+                defender.traps.erase(defender.traps.begin());
+
+                if (result.blocked) {
+                    if (result.reflected) {
+                        applyDamageToMonster(attacker, attackerCard, damage);
+                    }
+                    return;
                 }
-                return; //stop attack
+            } else {
+                defender.traps.erase(defender.traps.begin());
             }
         }
 
-        //apply damage to the defending monster
         applyDamageToMonster(defender, defenderCard, damage);
     }
 
