@@ -48,12 +48,12 @@ public:
     //cheks if the game is over
     bool checkGameOver(){
         if (player1.isDefeated()){
-            std::cout<<player2.name<<"wins!\n";
+            std::cout << player2.name << " wins!\n";
             gameOver=true;
             return true;
         }
         if (player2.isDefeated()){
-            std::cout<<player1.name<<"wins!\n";
+            std::cout << player1.name << " wins!\n";
             gameOver=true;
             return true;
         }
