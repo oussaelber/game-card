@@ -39,10 +39,10 @@ public:
 
     //prints current game state
     void printState() const{
-        std::cout<< "=== Turn "<<currentTurn<<"==="<<"\n";
-        std::cout<<"Terrain: "<<terrain.getName() <<"\n";
-        std::cout<< player1.name<<" HP: "<<player1.hp<<" **Hand: "<<player1.handSize()<<" **Filed: "<<player1.fieldSize()<<"\n";
-        std::cout<< player2.name<<" HP: "<<player2.hp<<" **Hand: "<<player2.handSize()<<" **Filed: "<<player2.fieldSize()<<"\n";
+        std::cout << "=== Turn " << currentTurn << " ===\n";
+        std::cout << "Terrain: " << terrain.getName() << "\n";
+        std::cout << player1.name << " HP: " << player1.hp << " | Hand: " << player1.handSize() << " | Field: " << player1.fieldSize() << "\n";
+        std::cout << player2.name << " HP: " << player2.hp << " | Hand: " << player2.handSize() << " | Field: " << player2.fieldSize() << "\n";
     }
 
     //cheks if the game is over
@@ -64,7 +64,7 @@ public:
     void beginTurn(Player& player){
         player.beginTurn();
         player.drawCard(); //draw one card pet turn 
-        std::cout<<"\n---"<< player.name<<"s turn ---\n";
+        std::cout << "\n--- " << player.name << "'s turn ---\n";
     }
 
     //main game loop

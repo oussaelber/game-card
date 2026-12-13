@@ -1,12 +1,17 @@
 #include <iostream>
 #include <string>
 #include <limits>
+#include <cstdlib>
 #include "core/Game.hpp"
 #include "core/AttackDefenseCard.hpp"
 
 // Reads an int safely; returns false (and clears the stream) on bad input
 bool readInt(int& out) {
     if (!(std::cin >> out)) {
+        if (std::cin.eof()) {
+            std::cout << "Input closed. Exiting.\n";
+            std::exit(0);
+        }
         std::cin.clear();
         std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
         return false;
@@ -57,8 +62,9 @@ void removeDeadMonsters(Player& player) {
 void playTurn(Player& current, Player& opponent, Game& game) {
     game.beginTurn(current);
 
+    bool showState = true;
     while (current.actionsLeft > 0) {
-        game.printState();
+        if (showState) { game.printState(); showState = false; }
         std::cout << "\n[" << current.name << "] Actions left: " << current.actionsLeft << "\n";
         std::cout << "1. View hand\n2. Summon monster\n3. Place trap\n4. Attack\n5. End turn\nChoose: ";
 
@@ -86,6 +92,7 @@ void playTurn(Player& current, Player& opponent, Game& game) {
             current.hand.erase(current.hand.begin() + idx);
             current.useAction();
             std::cout << "Monster summoned!\n";
+            showState = true;
 
         } else if (choice == 3) {
             printHand(current);
@@ -104,6 +111,7 @@ void playTurn(Player& current, Player& opponent, Game& game) {
             current.hand.erase(current.hand.begin() + idx);
             current.useAction();
             std::cout << "Trap placed!\n";
+            showState = true;
 
         } else if (choice == 4) {
             if (current.field.empty())  { std::cout << "No monsters on field!\n"; continue; }
@@ -129,6 +137,7 @@ void playTurn(Player& current, Player& opponent, Game& game) {
                 // Both sides can lose a monster (reflected damage can kill the attacker)
                 removeDeadMonsters(opponent);
                 removeDeadMonsters(current);
+                showState = true;
             }
 
         } else if (choice == 5) {
@@ -142,9 +151,17 @@ void playTurn(Player& current, Player& opponent, Game& game) {
 int main() {
     std::cout << "=== Card Battle Game ===\n";
     std::cout << "Player 1 name: ";
-    std::string name1; std::cin >> name1;
+    std::string name1;
+    if (!(std::cin >> name1)) {
+        std::cout << "Input closed. Exiting.\n";
+        return 0;
+    }
     std::cout << "Player 2 name: ";
-    std::string name2; std::cin >> name2;
+    std::string name2;
+    if (!(std::cin >> name2)) {
+        std::cout << "Input closed. Exiting.\n";
+        return 0;
+    }
 
     Game game(name1, name2);
     game.loadCards("data/cards/ocean_cards.json");
