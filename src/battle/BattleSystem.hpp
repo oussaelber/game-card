@@ -1,4 +1,6 @@
 #pragma once
+#include <cstddef>
+#include <cmath>
 #include "../core/Player.hpp"
 #include "../core/AttackDefenseCard.hpp"
 #include "../world/Terrain.hpp"
@@ -8,32 +10,42 @@ class BattleSystem {
 public:
     //Executes one monster attacking another monster
     static void attack(Player& attacker, Player& defender, AttackDefenseCard& attackerCard, AttackDefenseCard& defenderCard, const Terrain& terrain){
-        //calculate base damage with terrain bonus
-        float multiplier=terrain.getMultiplier(attackerCard.terrainType);
-        int damage = static_cast<int>(attackerCard.attack*multiplier);
+        // Calculate base damage with terrain bonus
+        float multiplier = terrain.getMultiplier(attackerCard.terrainType);
+        int   damage     = static_cast<int>(std::lround(attackerCard.attack * multiplier));
 
-        //chek if defender has an active trap to activate
-        if (!defender.traps.empty()) {
-            auto& trap = defender.traps.front();
-            AttackDefenseCard* trapCard = dynamic_cast<AttackDefenseCard*>(trap.get());
+        // Check the defender's traps in order; the first one whose conditions are met triggers
+        for (size_t i = 0; i < defender.traps.size(); i++) {
+            AttackDefenseCard* trapCard = dynamic_cast<AttackDefenseCard*>(defender.traps[i].get());
+            if (!trapCard) continue;
 
-            if (trapCard) {
-                TrapResult result = AbilitySystem::executeTrap(
-                    trapCard->specialAbility, defender, attacker, damage
-                );
-                defender.traps.erase(defender.traps.begin());
+            TrapResult result = AbilitySystem::executeTrap(
+                trapCard->specialAbility, defender, attackerCard, damage
+            );
+            if (!result.triggered) continue; // conditions not met: the trap stays on the field
 
-                if (result.blocked) {
-                    if (result.reflected) {
-                        applyDamageToMonster(attacker, attackerCard, damage);
+            // Traps are single-use: remove it now (trapCard becomes invalid after this)
+            defender.traps.erase(defender.traps.begin() + static_cast<std::ptrdiff_t>(i));
+
+            if (result.stolen) {
+                // Move the attacking monster from the attacker's field to the trap owner's field
+                for (size_t j = 0; j < attacker.field.size(); j++) {
+                    if (attacker.field[j].get() == &attackerCard) {
+                        defender.summonMonster(std::move(attacker.field[j]));
+                        attacker.field.erase(attacker.field.begin() + static_cast<std::ptrdiff_t>(j));
+                        break;
                     }
-                    return;
                 }
-            } else {
-                defender.traps.erase(defender.traps.begin());
+            } else if (result.reflected) {
+                // Damage bounces back to the attacker's monster
+                applyDamageToMonster(attacker, attackerCard, damage);
             }
+
+            if (result.blocked) return; // the attack is cancelled
+            break;                      // a trap triggered but did not block: continue the attack
         }
 
+        // Apply damage to the defending monster
         applyDamageToMonster(defender, defenderCard, damage);
     }
 

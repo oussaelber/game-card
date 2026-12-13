@@ -1,0 +1,11 @@
+{
+  "same": 5,
+  "pairs": [
+    { "a": "Ocean",    "b": "Ice",      "bonus": 2 },
+    { "a": "Jungle",   "b": "Mountain", "bonus": 2 },
+    { "a": "Desert",   "b": "Volcano",  "bonus": 2 },
+    { "a": "Ocean",    "b": "Volcano",  "bonus": -5 },
+    { "a": "Jungle",   "b": "Desert",   "bonus": -5 },
+    { "a": "Mountain", "b": "Ice",      "bonus": -5 }
+  ]
+}

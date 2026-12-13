@@ -164,6 +164,7 @@ int main() {
     }
 
     Game game(name1, name2);
+    game.terrain.loadRules("data/terrain_rules.json");
     game.loadCards("data/cards/ocean_cards.json");
     std::cout << "\nTerrain this match: " << game.terrain.getName() << "\n\n";
 
