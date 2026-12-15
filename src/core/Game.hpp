@@ -17,8 +17,10 @@ public:
     Game(const std::string& name1, const std::string& name2): player1(name1), player2(name2), terrain(), currentTurn(1), gameOver(false){}
 
     //loads all cards from a JSON file and distributes them to both players
-    void loadCards(const std::string& path){
+    // Returns the number of cards loaded from the file (0 if none)
+    int loadCards(const std::string& path){
         auto cards= CardLoader::loadFromFile(path);
+        int count = static_cast<int>(cards.size());
         //distribute cards alternately between the tow players
         for (int i = 0; i < static_cast<int>(cards.size()); i++){
             if(i%2==0)
@@ -35,6 +37,8 @@ public:
         //each player draws 5 cards at the start
         player1.drawCards(5);
         player2.drawCards(5);
+
+        return count;
     }
 
     //prints current game state

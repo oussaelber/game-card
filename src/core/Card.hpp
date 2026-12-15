@@ -14,5 +14,8 @@ public:
 
     virtual ~Card() = default;
 
+    // Called at the start of the owner's turn so a card can reset its per-turn state
+    virtual void onTurnStart() {}
+
     virtual std::string getType() const = 0;
 };

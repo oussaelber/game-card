@@ -71,6 +71,9 @@ public:
     // Resets actions at the start of a new turn
     void beginTurn() {
         actionsLeft = ACTIONS_PER_TURN;
+        for (auto& c : field) {
+            if (c) c->onTurnStart();
+        }
     }
 
     // Uses one action — returns false if no actions left

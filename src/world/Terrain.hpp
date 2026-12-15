@@ -65,16 +65,21 @@ public:
 
             if (data.contains("pairs") && data["pairs"].is_array()) {
                 for (const auto& p : data["pairs"]) {
-                    if (!p.is_object()) continue;
-                    int a = indexOf(terrainFromString(p.value("a", std::string())));
-                    int b = indexOf(terrainFromString(p.value("b", std::string())));
-                    if (a < 0 || b < 0 || a == b) {
-                        std::cerr << "Warning: skipping an invalid terrain pair in " << path << "\n";
+                    try {
+                        if (!p.is_object()) continue;
+                        int a = indexOf(terrainFromString(p.value("a", std::string())));
+                        int b = indexOf(terrainFromString(p.value("b", std::string())));
+                        if (a < 0 || b < 0 || a == b) {
+                            std::cerr << "Warning: skipping an invalid terrain pair in " << path << "\n";
+                            continue;
+                        }
+                        int bonus = p.value("bonus", 0);
+                        table[a][b] = bonus; // symmetric: same bonus in both directions
+                        table[b][a] = bonus;
+                    } catch (const nlohmann::json::exception& e) {
+                        std::cerr << "Warning: skipping an invalid terrain pair in " << path << ": " << e.what() << "\n";
                         continue;
                     }
-                    int bonus = p.value("bonus", 0);
-                    table[a][b] = bonus; // symmetric: same bonus in both directions
-                    table[b][a] = bonus;
                 }
             }
             relations = table;

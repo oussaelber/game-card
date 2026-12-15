@@ -42,7 +42,8 @@ void printField(const Player& player) {
         if (card) {
             std::cout << i + 1 << ". " << card->name
                       << " | ATK: " << card->attack
-                      << " | HP: "  << card->hp << "\n";
+                      << " | HP: "  << card->hp
+                      << (card->hasAttackedThisTurn ? " | (already attacked)" : "") << "\n";
         }
     }
 }
@@ -123,16 +124,20 @@ void playTurn(Player& current, Player& opponent, Game& game) {
             if (!readInt(atkIdx) || atkIdx < 1 || atkIdx > current.fieldSize()) continue;
             atkIdx--;
 
+            AttackDefenseCard* attacker = dynamic_cast<AttackDefenseCard*>(current.field[atkIdx].get());
+            if (!attacker) continue;
+            if (attacker->hasAttackedThisTurn) { std::cout << "This monster already attacked this turn!\n"; continue; }
+
             printField(opponent);
             std::cout << "Choose enemy monster to attack (number): ";
             int defIdx;
             if (!readInt(defIdx) || defIdx < 1 || defIdx > opponent.fieldSize()) continue;
             defIdx--;
 
-            AttackDefenseCard* attacker = dynamic_cast<AttackDefenseCard*>(current.field[atkIdx].get());
             AttackDefenseCard* defender = dynamic_cast<AttackDefenseCard*>(opponent.field[defIdx].get());
             if (attacker && defender) {
                 BattleSystem::attack(current, opponent, *attacker, *defender, game.terrain);
+                attacker->hasAttackedThisTurn = true;
                 current.useAction();
                 // Both sides can lose a monster (reflected damage can kill the attacker)
                 removeDeadMonsters(opponent);
@@ -165,7 +170,11 @@ int main() {
 
     Game game(name1, name2);
     game.terrain.loadRules("data/terrain_rules.json");
-    game.loadCards("data/cards/ocean_cards.json");
+    int loaded = game.loadCards("data/cards/ocean_cards.json");
+    if (loaded == 0) {
+        std::cerr << "No cards were loaded from data/cards/ocean_cards.json. Run the game from the project folder (the one that contains data/).\n";
+        return 1;
+    }
     std::cout << "\nTerrain this match: " << game.terrain.getName() << "\n\n";
 
     while (!game.gameOver) {
