@@ -8,7 +8,8 @@
         "hp":500,
         "isTrap": false,
         "rarity": "king",
-        "specialAbility": "none"
+        "specialAbility": "Ocean Pressure",
+        "abilityParams": { "commonPercent": 5, "otherPercent": 2 }
     },
 
 
@@ -120,7 +121,8 @@
         "hp":80,
         "isTrap": false,
         "rarity": "common",
-        "specialAbility": "none"
+        "specialAbility": "Tide Shell",
+        "abilityParams": { "reducePercent": 15 }
     },
 
     {
@@ -132,7 +134,9 @@
         "hp":150,
         "isTrap": false,
         "rarity": "rare",
-        "specialAbility": "none"
+        "specialAbility": "Balance",
+        "abilityParams": { },
+        "deathPenaltyPercent": 20
     },
     {
         "id": 13,
@@ -154,7 +158,8 @@
         "hp":120,
         "isTrap": false,
         "rarity": "rare",
-        "specialAbility": "none"
+        "specialAbility": "Drowning Poison",
+        "abilityParams": { "damage": 10, "turns": 2 }
     },
     {
         "id": 15,
@@ -199,7 +204,8 @@
         "hp":190,
         "isTrap": false,
         "rarity": "legendary",
-        "specialAbility": "none"
+        "specialAbility": "Abyss Command",
+        "abilityParams": { "attackPercent": 5 }
     },
     {
         "id": 19,
@@ -210,7 +216,8 @@
         "hp":180,
         "isTrap": false,
         "rarity": "legendary",
-        "specialAbility": "none"
+        "specialAbility": "Hunt",
+        "abilityParams": { "bonusPercent": 25, "belowHpPercent": 50 }
     },
     {
         "id": 20,

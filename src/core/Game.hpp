@@ -7,6 +7,7 @@
 #include "AttackDefenseCard.hpp"
 #include "../world/Terrain.hpp"
 #include "../battle/BattleSystem.hpp"
+#include "../battle/MonsterAbilities.hpp"
 
 // Result of a player action: ok tells whether it was performed; messages are lines to show to the player
 struct ActionResult {
@@ -21,6 +22,9 @@ public:
     Terrain terrain;
     int currentTurn; //tracks turn number
     bool gameOver;
+
+    // Maximum rounds before the game is declared a draw
+    static constexpr int MAX_ROUNDS = 100;
 
     Game(const std::string& name1, const std::string& name2): player1(name1), player2(name2), terrain(), currentTurn(1), gameOver(false){}
 
@@ -42,9 +46,9 @@ public:
         player1.deck.shuffle();
         player2.deck.shuffle();
 
-        //each player draws 5 cards at the start
-        player1.drawCards(5);
-        player2.drawCards(5);
+        //each player refills their hand at the start
+        player1.refillHand();
+        player2.refillHand();
 
         return count;
     }
@@ -75,6 +79,7 @@ public:
         current.summonMonster(std::move(current.hand[handIndex]));
         current.hand.erase(current.hand.begin() + handIndex);
         current.useAction();
+        current.refillHand();
         r.ok = true;
         r.messages.push_back("Monster summoned!");
         return r;
@@ -92,6 +97,7 @@ public:
         current.placeTrap(std::move(current.hand[handIndex]));
         current.hand.erase(current.hand.begin() + handIndex);
         current.useAction();
+        current.refillHand();
         r.ok = true;
         r.messages.push_back("Trap placed!");
         return r;
@@ -108,11 +114,15 @@ public:
         if (!attacker || !target) { r.messages.push_back("Invalid choice!"); return r; }
         if (attacker->hasAttackedThisTurn) { r.messages.push_back("This monster already attacked this turn!"); return r; }
 
+        bool targetPoisonedBefore = target->poisonTurnsLeft > 0;
+        std::string targetName = target->name;
         int oppTrapsBefore = static_cast<int>(opponent.traps.size());
         BattleSystem::attack(current, opponent, *attacker, *target, terrain);
+        bool poisonStarted = !targetPoisonedBefore && target->poisonTurnsLeft > 0;
         // Mark as attacked right after the attack and BEFORE removing dead monsters.
         attacker->hasAttackedThisTurn = true;
         current.useAction();
+        if (poisonStarted) r.messages.push_back(targetName + " is poisoned!");
 
         std::vector<std::string> deadOpp = removeDeadMonsters(opponent);
         std::vector<std::string> deadCur = removeDeadMonsters(current);
@@ -170,8 +180,8 @@ public:
     void printState() const{
         std::cout << "=== Turn " << currentTurn << " ===\n";
         std::cout << "Terrain: " << terrain.getName() << "\n";
-        std::cout << player1.name << " HP: " << player1.hp << " | Hand: " << player1.handSize() << " | Field: " << player1.fieldSize() << "\n";
-        std::cout << player2.name << " HP: " << player2.hp << " | Hand: " << player2.handSize() << " | Field: " << player2.fieldSize() << "\n";
+        std::cout << player1.name << " HP: " << player1.hp << " | Hand: " << player1.handSize() << " | Field: " << player1.fieldSize() << " | Deck: " << player1.deck.size() << "\n";
+        std::cout << player2.name << " HP: " << player2.hp << " | Hand: " << player2.handSize() << " | Field: " << player2.fieldSize() << " | Deck: " << player2.deck.size() << "\n";
     }
 
     //cheks if the game is over
@@ -189,11 +199,39 @@ public:
         return false;
     }
 
+    //checks whether the game is a draw
+    bool checkDraw(){
+        if (player1.hand.empty() && player1.field.empty() && player2.hand.empty() && player2.field.empty()){
+            std::cout << "No player can act anymore - Draw!\n";
+            gameOver=true;
+            return true;
+        }
+        if (currentTurn > MAX_ROUNDS){
+            std::cout << "Round limit reached - Draw!\n";
+            gameOver=true;
+            return true;
+        }
+        return false;
+    }
+
+    // Performs the silent part of a turn start: reset flags, tick poison, remove dead monsters.
+    std::vector<std::string> startTurn(Player& player){
+        std::vector<std::string> messages;
+        player.beginTurn();
+
+        std::vector<std::string> poisonMessages = MonsterAbilities::tickPoison(player);
+        for (size_t i = 0; i < poisonMessages.size(); ++i) messages.push_back(poisonMessages[i]);
+
+        std::vector<std::string> defeatMessages = removeDeadMonsters(player);
+        for (size_t i = 0; i < defeatMessages.size(); ++i) messages.push_back(defeatMessages[i]);
+        return messages;
+    }
+
     //starts a new turn for thr given player
     void beginTurn(Player& player){
-        player.beginTurn();
-        player.drawCard(); //draw one card pet turn 
+        std::vector<std::string> messages = startTurn(player);
         std::cout << "\n--- " << player.name << "'s turn ---\n";
+        for (size_t i = 0; i < messages.size(); ++i) std::cout << messages[i] << "\n";
     }
 
     //main game loop
@@ -205,23 +243,16 @@ public:
             beginTurn(player1);
             printState();
             if (checkGameOver()) break;
-            // Stop if both deks are empty
-            if (player1.deck.isEmpty() && player2.deck.isEmpty()){
-                std::cout<< "Both decks are empty - Draw!\n";
-                break;
-            }
+            if (checkDraw()) break;
 
             //player 2 turn
             beginTurn(player2);
             printState();
             if(checkGameOver()) break;
-            // same for second player
-            if (player1.deck.isEmpty() && player2.deck.isEmpty()){
-                std::cout<< "Both decks are empty - Draw!\n";
-                break;
-            }
+            if (checkDraw()) break;
 
             currentTurn++;
+            if (checkDraw()) break;
         }
     }
 };

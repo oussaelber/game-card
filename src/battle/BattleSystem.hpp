@@ -5,9 +5,27 @@
 #include "../core/AttackDefenseCard.hpp"
 #include "../world/Terrain.hpp"
 #include "AbilitySystem.hpp"
+#include "MonsterAbilities.hpp"
 
 class BattleSystem {
 private:
+    // Total damage percent: terrain bonus plus monster auras.
+    static int damagePercent(const Player& attacker, const Player& defender,
+                             const AttackDefenseCard& attackerCard,
+                             const AttackDefenseCard* target, const Terrain& terrain) {
+        return terrain.getBonusPercent(attackerCard.terrainType) +
+               MonsterAbilities::attackPercentModifier(attacker, defender, attackerCard, target);
+    }
+
+    // Computes damage with the same rounded percent formula for all attacks.
+    static int computeDamage(const Player& attacker, const Player& defender,
+                             const AttackDefenseCard& attackerCard,
+                             const AttackDefenseCard* target, const Terrain& terrain) {
+        int percent = damagePercent(attacker, defender, attackerCard, target, terrain);
+        int damage = static_cast<int>(std::lround(attackerCard.attack * (100 + percent) / 100.0));
+        return damage < 0 ? 0 : damage;
+    }
+
     // Runs the defender's trap loop. Returns true when the attack is cancelled (blocked or stolen).
     static bool resolveTraps(Player& attacker, Player& defender, AttackDefenseCard& attackerCard, int damage) {
         // Check the defender's traps in order; the first one whose conditions are met triggers
@@ -33,8 +51,8 @@ private:
                     }
                 }
             } else if (result.reflected) {
-                // Damage bounces back to the attacker's monster (full incoming damage)
-                applyDamageToMonster(attacker, attackerCard, damage);
+                // Damage bounces back to the attacker's monster (full incoming damage, Tide Shell applies)
+                applyDamageToMonster(attacker, attackerCard, MonsterAbilities::reduceIncomingDamage(attackerCard, damage));
             }
 
             if (result.blocked) return true; // the attack is cancelled
@@ -46,22 +64,22 @@ private:
 public:
     //Executes one monster attacking another monster
     static void attack(Player& attacker, Player& defender, AttackDefenseCard& attackerCard, AttackDefenseCard& defenderCard, const Terrain& terrain){
-        // Calculate base damage with terrain bonus
-        float multiplier = terrain.getMultiplier(attackerCard.terrainType);
-        int   damage     = static_cast<int>(std::lround(attackerCard.attack * multiplier));
+        // Traps see the damage with auras included, before Tide Shell.
+        int damage = computeDamage(attacker, defender, attackerCard, &defenderCard, terrain);
 
         if (resolveTraps(attacker, defender, attackerCard, damage)) return;
 
-        // Apply damage to the defending monster
+        MonsterAbilities::beforeDamage(attackerCard, defenderCard);
+        damage = MonsterAbilities::reduceIncomingDamage(defenderCard, damage);
         applyDamageToMonster(defender, defenderCard, damage);
+        MonsterAbilities::afterDamage(attackerCard, defenderCard);
     }
 
     // Executes a direct attack against the enemy player (only valid when defender.field is empty).
     // Traps trigger first; on a normal hit the defender player loses HP.
     static void attackPlayer(Player& attacker, Player& defender, AttackDefenseCard& attackerCard, const Terrain& terrain) {
-        // Calculate base damage with terrain bonus (same rule as monster-vs-monster)
-        float multiplier = terrain.getMultiplier(attackerCard.terrainType);
-        int   damage     = static_cast<int>(std::lround(attackerCard.attack * multiplier));
+        // Direct attacks use terrain and auras only; target-only abilities do not apply.
+        int damage = computeDamage(attacker, defender, attackerCard, nullptr, terrain);
 
         if (resolveTraps(attacker, defender, attackerCard, damage)) return;
 
@@ -70,12 +88,12 @@ public:
     }
 
 private:
-    //applies damage to monster's hp, handles death and the 10% penalty
+    //applies damage to monster's hp, handles death and the per-card penalty
     static void applyDamageToMonster(Player& owner, AttackDefenseCard& monster, int damage){
         monster.hp-=damage;
         if (monster.hp<=0){
             monster.hp=0;
-            owner.onMonsterDeath(monster.maxHp);//use original hp
+            owner.onMonsterDeath(monster.maxHp, monster.deathPenaltyPercent);//use original hp
         }
     }
 };

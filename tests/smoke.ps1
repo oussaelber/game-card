@@ -89,17 +89,17 @@ $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("game_card_smoke_" + [System
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 
 try {
-    # Case 1: p1, p2 then 60 lines of "5" -> exit 0 and output contains "Draw!"
-    $input1 = "p1`n" + "p2`n" + ((1..60 | ForEach-Object { "5" }) -join "`n") + "`n"
+    # Case 1: p1, p2 then 260 lines of "5" -> exit 0 and output contains "Draw!"
+    $input1 = "p1`n" + "p2`n" + ((1..260 | ForEach-Object { "5" }) -join "`n") + "`n"
     $r1 = Invoke-GameExe -ExePath $exe -InputText $input1 -WorkingDir $root -TimeoutMs 5000
     if ($r1.TimedOut) {
-        Write-Fail "case1: 60x end-turn exits cleanly" "process timed out (5s)"
+        Write-Fail "case1: 260x end-turn exits cleanly" "process timed out (5s)"
     } elseif ($r1.ExitCode -ne 0) {
-        Write-Fail "case1: 60x end-turn exits cleanly" "exit code $($r1.ExitCode) (expected 0)"
+        Write-Fail "case1: 260x end-turn exits cleanly" "exit code $($r1.ExitCode) (expected 0)"
     } elseif (($r1.StdOut + $r1.StdErr) -notmatch "Draw!") {
-        Write-Fail "case1: 60x end-turn exits cleanly" "output did not contain 'Draw!'"
+        Write-Fail "case1: 260x end-turn exits cleanly" "output did not contain 'Draw!'"
     } else {
-        Write-Pass "case1: p1/p2 + 60x '5' exits 0 and prints Draw!"
+        Write-Pass "case1: p1/p2 + 260x '5' exits 0 and prints Draw!"
     }
 
     # Case 2: empty stdin -> exit 0 and prints "Input closed"

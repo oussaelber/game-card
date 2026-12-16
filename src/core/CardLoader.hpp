@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iostream>
 #include <unordered_set>
+#include <map>
 #include "../../include/nlohmann/json.hpp"
 #include "AttackDefenseCard.hpp"
 
@@ -85,11 +86,51 @@ public:
                     std::cerr << "Warning: " << path << " card #" << cardNumber << " (" << name << ") has unknown rarity '" << rarity << "'\n";
                 }
 
+                // Optional ability parameters: a JSON object whose values must all be integers
+                std::map<std::string,int> abilityParams;
+                if (entry.contains("abilityParams")) {
+                    const auto& paramsJson = entry.at("abilityParams");
+                    if (!paramsJson.is_object()) {
+                        std::cerr << "Warning: " << path << " card #" << cardNumber << " (" << label << ") skipped: abilityParams must be an object\n";
+                        skipped++;
+                        continue;
+                    }
+                    bool abilityParamsValid = true;
+                    for (auto it = paramsJson.begin(); it != paramsJson.end(); ++it) {
+                        if (!it.value().is_number_integer()) {
+                            std::cerr << "Warning: " << path << " card #" << cardNumber << " (" << label
+                                      << ") skipped: abilityParams value for '" << it.key() << "' must be an integer\n";
+                            skipped++;
+                            abilityParamsValid = false;
+                            break;
+                        }
+                        abilityParams[it.key()] = it.value().get<int>();
+                    }
+                    if (!abilityParamsValid) continue;
+                }
+
+                // Optional per-card death penalty percent (0-100, default 10)
+                int deathPenaltyPercent = 10;
+                if (entry.contains("deathPenaltyPercent")) {
+                    const auto& percentJson = entry.at("deathPenaltyPercent");
+                    if (!percentJson.is_number_integer()) {
+                        std::cerr << "Warning: " << path << " card #" << cardNumber << " (" << label << ") skipped: deathPenaltyPercent must be an integer\n";
+                        skipped++;
+                        continue;
+                    }
+                    deathPenaltyPercent = percentJson.get<int>();
+                    if (deathPenaltyPercent < 0 || deathPenaltyPercent > 100) {
+                        std::cerr << "Warning: " << path << " card #" << cardNumber << " (" << label << ") skipped: deathPenaltyPercent must be between 0 and 100\n";
+                        skipped++;
+                        continue;
+                    }
+                }
+
                 // Convert terrain string to enum
                 TerrainType terrain = terrainFromString(terrainStr);
 
                 // Create the card and add it to the list
-                cards.push_back(std::make_unique<AttackDefenseCard>(id, name, description, terrain, attack, hp, isTrap, specialAbility, rarity));
+                cards.push_back(std::make_unique<AttackDefenseCard>(id, name, description, terrain, attack, hp, isTrap, specialAbility, rarity, abilityParams, deathPenaltyPercent));
                 seenIds.insert(id);
             } catch (const nlohmann::json::exception& e) {
                 std::cerr << "Warning: " << path << " card #" << cardNumber << " skipped: " << e.what() << "\n";

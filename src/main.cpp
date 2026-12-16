@@ -28,6 +28,7 @@ void printHand(const Player& player) {
             std::cout << i + 1 << ". [" << card->rarity << "] " << card->name
                       << " | ATK: " << card->attack
                       << " | HP: "  << card->hp
+                      << (card->specialAbility != "none" ? " | Ability: " + card->specialAbility : "")
                       << (card->isTrap ? " | TRAP" : "") << "\n";
         }
     }
@@ -45,7 +46,9 @@ void printField(const Player& player) {
         if (card) {
             std::cout << i + 1 << ". " << card->name
                       << " | ATK: " << card->attack
-                      << " | HP: "  << card->hp << "\n";
+                      << " | HP: "  << card->hp
+                      << (card->specialAbility != "none" ? " | Ability: " + card->specialAbility : "")
+                      << (card->poisonTurnsLeft > 0 ? " | (poisoned: " + std::to_string(card->poisonTurnsLeft) + " turns)" : "") << "\n";
         }
     }
 }
@@ -60,9 +63,8 @@ void printMessages(const ActionResult& result) {
 // Handles one player's turn interactively
 void playTurn(Player& current, Player& opponent, Game& game) {
     std::cout << "\n=== " << current.name << "'s Turn ===\n";
-    current.beginTurn();
-    current.drawCard();
-    std::cout << current.name << " drew a card.\n";
+    game.beginTurn(current);
+    if (game.checkGameOver()) return;
 
     bool showState = true;
     while (current.actionsLeft > 0) {
@@ -184,17 +186,14 @@ int main() {
     while (!game.gameOver) {
         playTurn(game.player1, game.player2, game);
         if (game.checkGameOver()) break;
-        if (game.player1.deck.isEmpty() && game.player2.deck.isEmpty()) {
-            std::cout << "Both decks are empty - Draw!\n";
-            break;
-        }
+        if (game.checkDraw()) break;
 
         playTurn(game.player2, game.player1, game);
         if (game.checkGameOver()) break;
-        if (game.player1.deck.isEmpty() && game.player2.deck.isEmpty()) {
-            std::cout << "Both decks are empty - Draw!\n";
-            break;
-        }
+        if (game.checkDraw()) break;
+
+        game.currentTurn++;
+        if (game.checkDraw()) break;
     }
 
     std::cout << "\nThanks for playing!\n";

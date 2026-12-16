@@ -29,6 +29,9 @@ public:
     // Number of actions per turn
     static constexpr int ACTIONS_PER_TURN = 3;
 
+    // Maximum cards in hand
+    static constexpr int HAND_SIZE = 7;
+
     Player(const std::string& name, int hp = 200)
         : name(name), hp(hp), actionsLeft(ACTIONS_PER_TURN){}
 
@@ -43,6 +46,9 @@ public:
     void drawCards(int count) {
         for (int i = 0; i < count; i++) drawCard();
     }
+
+    // Draws from the deck until the hand has HAND_SIZE cards or the deck is empty
+    void refillHand() { while (handSize() < HAND_SIZE && !deck.isEmpty()) drawCard(); }
 
     // Places a trap on the field — returns false if field is full
     bool placeTrap(std::unique_ptr<Card> trap) {
@@ -63,9 +69,9 @@ public:
         if (hp < 0) hp = 0;
     }
 
-    // Called when player's monster dies — loses 10% of monster's HP
-    void onMonsterDeath(int monsterHp) {
-        takeDamage(monsterHp / 10);
+    // Called when player's monster dies — loses a percent of the monster's max HP
+    void onMonsterDeath(int monsterHp, int percent = 10) {
+        takeDamage(monsterHp * percent / 100);
     }
 
     // Resets actions at the start of a new turn
