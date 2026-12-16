@@ -36,125 +36,129 @@ void printHand(const Player& player) {
 // Prints all monsters on a player's field
 void printField(const Player& player) {
     std::cout << "\n--- " << player.name << "'s Field ---\n";
-    if (player.field.empty()) { std::cout << "(empty)\n"; return; }
+    if (player.fieldSize() == 0) {
+        std::cout << "  (empty)\n";
+        return;
+    }
     for (int i = 0; i < player.fieldSize(); i++) {
         AttackDefenseCard* card = dynamic_cast<AttackDefenseCard*>(player.field[i].get());
         if (card) {
             std::cout << i + 1 << ". " << card->name
                       << " | ATK: " << card->attack
-                      << " | HP: "  << card->hp
-                      << (card->hasAttackedThisTurn ? " | (already attacked)" : "") << "\n";
+                      << " | HP: "  << card->hp << "\n";
         }
     }
 }
 
-// Removes dead monsters (hp <= 0) from a player's field
-void removeDeadMonsters(Player& player) {
-    for (int i = player.fieldSize() - 1; i >= 0; i--) {
-        AttackDefenseCard* m = dynamic_cast<AttackDefenseCard*>(player.field[i].get());
-        if (m && m->hp <= 0) {
-            std::cout << m->name << " has been defeated!\n";
-            player.field.erase(player.field.begin() + i);
-        }
+// Prints action result messages
+void printMessages(const ActionResult& result) {
+    for (size_t i = 0; i < result.messages.size(); ++i) {
+        std::cout << result.messages[i] << "\n";
     }
 }
 
-// Handles one player's full turn
+// Handles one player's turn interactively
 void playTurn(Player& current, Player& opponent, Game& game) {
-    game.beginTurn(current);
+    std::cout << "\n=== " << current.name << "'s Turn ===\n";
+    current.beginTurn();
+    current.drawCard();
+    std::cout << current.name << " drew a card.\n";
 
     bool showState = true;
     while (current.actionsLeft > 0) {
-        if (showState) { game.printState(); showState = false; }
-        std::cout << "\n[" << current.name << "] Actions left: " << current.actionsLeft << "\n";
-        std::cout << "1. View hand\n2. Summon monster\n3. Place trap\n4. Attack\n5. End turn\nChoose: ";
+        if (showState) {
+            std::cout << "\n";
+            std::cout << current.name << " HP: " << current.hp
+                      << " | " << opponent.name << " HP: " << opponent.hp << "\n";
+            std::cout << "Actions left: " << current.actionsLeft << "\n";
+        }
+        showState = true; // reset for next iteration
+
+        std::cout << "\n1. Summon monster\n";
+        std::cout << "2. Place trap\n";
+        std::cout << "3. Attack\n";
+        std::cout << "4. View field\n";
+        std::cout << "5. End turn\n";
+        std::cout << "Choice: ";
 
         int choice;
-        if (!readInt(choice)) { std::cout << "Invalid input!\n"; continue; }
+        if (!readInt(choice)) {
+            std::cout << "Invalid input.\n";
+            showState = false;
+            continue;
+        }
 
         if (choice == 1) {
-            // Viewing the hand does not use an action
             printHand(current);
+            std::cout << "Choose card number (0 to cancel): ";
+            int idx;
+            if (!readInt(idx)) { std::cout << "Invalid input.\n"; showState = false; continue; }
+            if (idx == 0) continue;
+            ActionResult result = game.summonMonster(current, idx - 1);
+            printMessages(result);
+            if (result.ok) showState = true;
+            else showState = false;
 
         } else if (choice == 2) {
             printHand(current);
-            std::cout << "Choose card number to summon (0 to cancel): ";
+            std::cout << "Choose trap number (0 to cancel): ";
             int idx;
-            if (!readInt(idx) || idx < 1 || idx > current.handSize()) continue;
-            idx--;
-            AttackDefenseCard* card = dynamic_cast<AttackDefenseCard*>(current.hand[idx].get());
-            if (!card || card->isTrap) { std::cout << "This is not a monster card!\n"; continue; }
-            // Check the limit BEFORE moving the card, otherwise the card is lost
-            if (current.fieldSize() >= Player::MAX_MONSTERS) {
-                std::cout << "Field is full (max " << Player::MAX_MONSTERS << ")!\n";
-                continue;
-            }
-            current.summonMonster(std::move(current.hand[idx]));
-            current.hand.erase(current.hand.begin() + idx);
-            current.useAction();
-            std::cout << "Monster summoned!\n";
-            showState = true;
+            if (!readInt(idx)) { std::cout << "Invalid input.\n"; showState = false; continue; }
+            if (idx == 0) continue;
+            ActionResult result = game.placeTrap(current, idx - 1);
+            printMessages(result);
+            if (result.ok) showState = true;
+            else showState = false;
 
         } else if (choice == 3) {
-            printHand(current);
-            std::cout << "Choose trap card number (0 to cancel): ";
-            int idx;
-            if (!readInt(idx) || idx < 1 || idx > current.handSize()) continue;
-            idx--;
-            AttackDefenseCard* card = dynamic_cast<AttackDefenseCard*>(current.hand[idx].get());
-            if (!card || !card->isTrap) { std::cout << "This is not a trap card!\n"; continue; }
-            // Check the limit BEFORE moving the card, otherwise the card is lost
-            if (static_cast<int>(current.traps.size()) >= Player::MAX_TRAPS) {
-                std::cout << "Trap field is full (max " << Player::MAX_TRAPS << ")!\n";
+            if (current.fieldSize() == 0) {
+                std::cout << "You have no monsters on the field!\n";
+                showState = false;
                 continue;
             }
-            current.placeTrap(std::move(current.hand[idx]));
-            current.hand.erase(current.hand.begin() + idx);
-            current.useAction();
-            std::cout << "Trap placed!\n";
-            showState = true;
-
-        } else if (choice == 4) {
-            if (current.field.empty())  { std::cout << "No monsters on field!\n"; continue; }
-            if (opponent.field.empty()) { std::cout << "No enemy monsters to attack!\n"; continue; }
-
             printField(current);
-            std::cout << "Choose your monster (number): ";
+            std::cout << "Choose your monster (0 to cancel): ";
             int atkIdx;
-            if (!readInt(atkIdx) || atkIdx < 1 || atkIdx > current.fieldSize()) continue;
-            atkIdx--;
+            if (!readInt(atkIdx)) { std::cout << "Invalid input.\n"; showState = false; continue; }
+            if (atkIdx == 0) continue;
 
-            AttackDefenseCard* attacker = dynamic_cast<AttackDefenseCard*>(current.field[atkIdx].get());
-            if (!attacker) continue;
-            if (attacker->hasAttackedThisTurn) { std::cout << "This monster already attacked this turn!\n"; continue; }
+            if (opponent.fieldSize() == 0) {
+                std::cout << "Direct attack on " << opponent.name << "!\n";
+                ActionResult result = game.attackPlayer(current, opponent, atkIdx - 1);
+                printMessages(result);
+                if (result.ok) showState = true;
+                else showState = false;
+            } else {
+                printField(opponent);
+                std::cout << "Choose target (0 to cancel): ";
+                int defIdx;
+                if (!readInt(defIdx)) { std::cout << "Invalid input.\n"; showState = false; continue; }
+                if (defIdx == 0) continue;
 
-            printField(opponent);
-            std::cout << "Choose enemy monster to attack (number): ";
-            int defIdx;
-            if (!readInt(defIdx) || defIdx < 1 || defIdx > opponent.fieldSize()) continue;
-            defIdx--;
-
-            AttackDefenseCard* defender = dynamic_cast<AttackDefenseCard*>(opponent.field[defIdx].get());
-            if (attacker && defender) {
-                BattleSystem::attack(current, opponent, *attacker, *defender, game.terrain);
-                attacker->hasAttackedThisTurn = true;
-                current.useAction();
-                // Both sides can lose a monster (reflected damage can kill the attacker)
-                removeDeadMonsters(opponent);
-                removeDeadMonsters(current);
-                showState = true;
+                ActionResult result = game.attackMonster(current, opponent, atkIdx - 1, defIdx - 1);
+                printMessages(result);
+                if (result.ok) showState = true;
+                else showState = false;
             }
 
-        } else if (choice == 5) {
-            break;
-        }
+        } else if (choice == 4) {
+            printField(current);
+            printField(opponent);
+            showState = false;
 
-        if (game.checkGameOver()) return;
+        } else if (choice == 5) {
+            std::cout << current.name << " ends their turn.\n";
+            break;
+
+        } else {
+            std::cout << "Invalid choice.\n";
+            showState = false;
+        }
     }
 }
 
 int main() {
-    std::cout << "=== Card Battle Game ===\n";
+    std::cout << "Welcome to Card Battle!\n\n";
     std::cout << "Player 1 name: ";
     std::string name1;
     if (!(std::cin >> name1)) {
@@ -191,8 +195,8 @@ int main() {
             std::cout << "Both decks are empty - Draw!\n";
             break;
         }
-
-        game.currentTurn++;
     }
+
+    std::cout << "\nThanks for playing!\n";
     return 0;
 }

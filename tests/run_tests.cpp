@@ -702,9 +702,11 @@ static void sectionE() {
         a2.field.push_back(std::move(atk2));
         d2.field.push_back(std::move(def2));
         BattleSystem::attack(a2, d2, *atk2p, *def2p, t2);
+        const int expectedDamage = static_cast<int>(std::lround(100 * t2.getMultiplier(TerrainType::Jungle)));
+        const int expectedHp = 200 - expectedDamage;
         check("E: Agulid does not steal non-Ocean, trap stays, attack proceeds",
-              d2.traps.size() == 1 && a2.fieldSize() == 1 && def2p->hp == 100,
-              "traps=" + std::to_string(d2.traps.size()) + " atkField=" + std::to_string(a2.fieldSize()) + " defHp=" + std::to_string(def2p->hp));
+              d2.traps.size() == 1 && a2.fieldSize() == 1 && def2p->hp == expectedHp,
+              "traps=" + std::to_string(d2.traps.size()) + " atkField=" + std::to_string(a2.fieldSize()) + " defHp=" + std::to_string(def2p->hp) + " expectedHp=" + std::to_string(expectedHp));
 
         // non-qualifying: legendary rarity -> trap stays
         Player a3("A3", 200);
@@ -926,6 +928,9 @@ static void sectionG() {
     const int kMaxRounds = 60;
     SimStats s2;
     std::mt19937 rng2(20240601u);
+    int totalRejected = 0;
+    int totalDirectAttacks = 0;
+
     for (int g = 0; g < kGames; ++g) {
         Game game("Bot1", "Bot2");
         game.terrain.loadRules("data/terrain_rules.json");
@@ -933,13 +938,6 @@ static void sectionG() {
         if (loaded <= 0) { fail("G: load cards", "0 loaded"); s2.invariantFailures++; break; }
         int totalCards = countAllCards(game.player1, game.player2); // should be 24
         int removedFromGame = 0;
-
-        auto removeDead = [&](Player& p) {
-            for (int i = static_cast<int>(p.field.size()) - 1; i >= 0; --i) {
-                AttackDefenseCard* m = dynamic_cast<AttackDefenseCard*>(p.field[i].get());
-                if (m && m->hp <= 0) { p.field.erase(p.field.begin() + i); s2.monsterDeaths++; removedFromGame++; }
-            }
-        };
 
         bool gameEnded = false;
         int round = 0;
@@ -950,97 +948,109 @@ static void sectionG() {
                 Player& opp = (side == 0) ? game.player2 : game.player1;
 
                 if (cur.isDefeated() || opp.isDefeated()) { s2.endedByDefeat++; gameEnded = true; break; }
-                if (cur.deck.isEmpty() && opp.deck.isEmpty() && cur.handSize() == 0 && opp.handSize() == 0) { s2.endedByEmptyDecks++; gameEnded = true; break; }
+                // Match main.cpp: "Both decks are empty - Draw!" (checked after each turn).
+                if (game.player1.deck.isEmpty() && game.player2.deck.isEmpty()) { s2.endedByEmptyDecks++; gameEnded = true; break; }
 
+                // Match main.cpp / Game::beginTurn: reset per-turn state then draw one card.
                 cur.beginTurn();
-                // Do not auto-draw (main.cpp only draws 5 at start). 
-                // Safety: make sure beginTurn didn't break invariants
+                cur.drawCard();
+                // Safety: make sure beginTurn+draw didn't break invariants
                 if (!checkInvariants(game.player1, game.player2, totalCards, removedFromGame, "after beginTurn g"+std::to_string(g)+" r"+std::to_string(round), s2)) { gameEnded = true; break; }
 
                 int guard = 0;
-                while (cur.actionsLeft > 0 && !gameEnded && guard < 20) {
+                while (cur.actionsLeft > 0 && !gameEnded && guard < 40) {
                     guard++;
-                    // build list of legal actions
-                    std::vector<int> legal; // 1=summon,2=trap,3=attack,4=end
-                    // summon: has monster card in hand and field not full
-                    int summonIdx = -1;
-                    for (int i = 0; i < cur.handSize(); ++i) {
-                        AttackDefenseCard* c = dynamic_cast<AttackDefenseCard*>(cur.hand[i].get());
-                        if (c && !c->isTrap) { summonIdx = i; break; }
-                    }
-                    if (summonIdx >= 0 && cur.fieldSize() < Player::MAX_MONSTERS) legal.push_back(1);
-                    // trap
-                    int trapIdx = -1;
-                    for (int i = 0; i < cur.handSize(); ++i) {
-                        AttackDefenseCard* c = dynamic_cast<AttackDefenseCard*>(cur.hand[i].get());
-                        if (c && c->isTrap) { trapIdx = i; break; }
-                    }
-                    if (trapIdx >= 0 && cur.traps.size() < Player::MAX_TRAPS) legal.push_back(2);
-                    // attack: has monster that can attack and opponent has monster
-                    int atkIdx = -1;
-                    for (int i = 0; i < cur.fieldSize(); ++i) {
-                        AttackDefenseCard* m = dynamic_cast<AttackDefenseCard*>(cur.field[i].get());
-                        if (m && m->hp > 0 && !m->hasAttackedThisTurn) { atkIdx = i; break; }
-                    }
-                    int defIdx = -1;
-                    for (int i = 0; i < opp.fieldSize(); ++i) {
-                        AttackDefenseCard* m = dynamic_cast<AttackDefenseCard*>(opp.field[i].get());
-                        if (m && m->hp > 0) { defIdx = i; break; }
-                    }
-                    if (atkIdx >= 0 && defIdx >= 0) legal.push_back(3);
-                    legal.push_back(4); // end turn always legal
-
-                    std::uniform_int_distribution<size_t> pick(0, legal.size() - 1);
-                    int action = legal[pick(rng2)];
-
+                    std::uniform_int_distribution<int> actionPick(0, 5);
+                    int action = actionPick(rng2);
+                    // 0=summon,1=placeTrap,2=attackMonster,3=attackPlayer,4=end,5=random invalid index action
                     if (action == 4) {
-                        cur.actionsLeft = 0; // end turn
+                        cur.actionsLeft = 0;
                         break;
+                    }
+
+                    int handMax = std::max(0, cur.handSize() - 1);
+                    int fieldMax = std::max(0, cur.fieldSize() - 1);
+                    int oppFieldMax = std::max(0, opp.fieldSize() - 1);
+                    std::uniform_int_distribution<int> handIdxDist(-1, handMax + 2);
+                    std::uniform_int_distribution<int> fieldIdxDist(-1, fieldMax + 2);
+                    std::uniform_int_distribution<int> oppIdxDist(-1, oppFieldMax + 2);
+                    int handIdx = handIdxDist(rng2);
+                    int fIdx = fieldIdxDist(rng2);
+                    int tIdx = oppIdxDist(rng2);
+
+                    int beforeTotal = countAllCards(game.player1, game.player2) + removedFromGame;
+                    (void)beforeTotal;
+                    int oppTrapsBefore = (int)opp.traps.size();
+                    int oppFieldBefore = opp.fieldSize();
+                    int curFieldBefore = cur.fieldSize();
+                    AttackDefenseCard* attackerPtr = (fIdx >= 0 && fIdx < cur.fieldSize())
+                        ? dynamic_cast<AttackDefenseCard*>(cur.field[fIdx].get()) : nullptr;
+
+                    ActionResult res;
+                    if (action == 0) {
+                        res = game.summonMonster(cur, handIdx);
                     } else if (action == 1) {
-                        // summon
-                        AttackDefenseCard* c = dynamic_cast<AttackDefenseCard*>(cur.hand[summonIdx].get());
-                        if (c && !c->isTrap && cur.fieldSize() < Player::MAX_MONSTERS) {
-                            cur.summonMonster(std::move(cur.hand[summonIdx]));
-                            cur.hand.erase(cur.hand.begin() + summonIdx);
-                            cur.useAction();
-                        } else {
-                            // shouldn't happen, just end
-                            cur.actionsLeft = 0; break;
-                        }
+                        res = game.placeTrap(cur, handIdx);
                     } else if (action == 2) {
-                        AttackDefenseCard* c = dynamic_cast<AttackDefenseCard*>(cur.hand[trapIdx].get());
-                        if (c && c->isTrap && cur.traps.size() < Player::MAX_TRAPS) {
-                            cur.placeTrap(std::move(cur.hand[trapIdx]));
-                            cur.hand.erase(cur.hand.begin() + trapIdx);
-                            cur.useAction();
-                        } else {
-                            cur.actionsLeft = 0; break;
-                        }
+                        res = game.attackMonster(cur, opp, fIdx, tIdx);
                     } else if (action == 3) {
-                        AttackDefenseCard* attacker = dynamic_cast<AttackDefenseCard*>(cur.field[atkIdx].get());
-                        AttackDefenseCard* defender = dynamic_cast<AttackDefenseCard*>(opp.field[defIdx].get());
-                        if (!attacker || !defender || attacker->hasAttackedThisTurn) { cur.actionsLeft = 0; break; }
-                        // capture state for trap/steal detection
-                        int oppTrapsBefore = (int)opp.traps.size();
-                        int oppFieldBefore = opp.fieldSize();
-                        int curFieldBefore = cur.fieldSize();
+                        // Also try a direct attack; random index may be invalid.
+                        res = game.attackPlayer(cur, opp, fIdx);
+                    } else {
+                        // Occasionally force an obviously invalid action to exercise rejection paths.
+                        std::uniform_int_distribution<int> badPick(0, 2);
+                        int bad = badPick(rng2);
+                        if (bad == 0) res = game.summonMonster(cur, 999);
+                        else if (bad == 1) res = game.placeTrap(cur, -1);
+                        else res = game.attackMonster(cur, opp, 999, 999);
+                    }
 
-                        BattleSystem::attack(cur, opp, *attacker, *defender, game.terrain);
-                        // detect trap trigger: a trap was consumed (erased from game, like dead monsters)
-                        if ((int)opp.traps.size() < oppTrapsBefore) {
-                            s2.trapTriggers++;
-                            // each consumed trap is erased from circulation (same as dead monsters)
-                            removedFromGame += (oppTrapsBefore - (int)opp.traps.size());
+                    if (!res.ok) {
+                        totalRejected++;
+                        // Invalid attempts must not change card conservation or mutate counters except no-op.
+                        int afterTotalRejected = countAllCards(game.player1, game.player2) + removedFromGame;
+                        if (afterTotalRejected != totalCards) {
+                            fail("G: rejected action changed total card count", "before/after mismatch total=" + std::to_string(totalCards) + " now=" + std::to_string(afterTotalRejected));
+                            s2.invariantFailures++;
+                            gameEnded = true;
+                            break;
                         }
+                        continue;
+                    }
+
+                    // Successful action: account for removed cards (dead monsters / consumed traps).
+                    for (size_t mi = 0; mi < res.messages.size(); ++mi) {
+                        if (res.messages[mi].find("has been defeated!") != std::string::npos) {
+                            s2.monsterDeaths++;
+                            removedFromGame++; // dead monster erased from field
+                        }
+                    }
+                    if ((int)opp.traps.size() < oppTrapsBefore) {
+                        int consumed = oppTrapsBefore - (int)opp.traps.size();
+                        s2.trapTriggers++;
+                        removedFromGame += consumed; // consumed traps erased from game
                         // detect steal: attacker moved from cur.field to opp.field
-                        if ((int)opp.traps.size() < oppTrapsBefore && opp.fieldSize() > oppFieldBefore && cur.fieldSize() < curFieldBefore) {
-                            s2.steals++;
+                        if (attackerPtr != nullptr && opp.fieldSize() > oppFieldBefore && cur.fieldSize() < curFieldBefore) {
+                            // confirm pointer now on opponent field
+                            bool found = false;
+                            for (int k = 0; k < opp.fieldSize(); ++k) {
+                                if (opp.field[k].get() == attackerPtr) { found = true; break; }
+                            }
+                            if (found) s2.steals++;
                         }
-                        attacker->hasAttackedThisTurn = true;
-                        cur.useAction();
+                    }
+                    // direct attack success
+                    if (action == 3) {
+                        totalDirectAttacks++;
+                    }
 
-                        removeDead(opp);
-                        removeDead(cur);
+                    // Conservation check after state-changing action
+                    int afterTotal = countAllCards(game.player1, game.player2) + removedFromGame;
+                    if (afterTotal != totalCards) {
+                        fail("G: total card count changed after action", "expected " + std::to_string(totalCards) + " got " + std::to_string(afterTotal));
+                        s2.invariantFailures++;
+                        gameEnded = true;
+                        break;
                     }
 
                     if (!checkInvariants(game.player1, game.player2, totalCards, removedFromGame, "after action g"+std::to_string(g)+" r"+std::to_string(round), s2)) { gameEnded = true; break; }
@@ -1048,9 +1058,8 @@ static void sectionG() {
                     if (cur.isDefeated() || opp.isDefeated()) { s2.endedByDefeat++; gameEnded = true; break; }
                 }
 
-                // End-of-turn: check empty decks/hands/fields condition
-                if (!gameEnded && game.player1.deck.isEmpty() && game.player2.deck.isEmpty() && game.player1.handSize() == 0 && game.player2.handSize() == 0) {
-                    // game can still continue if monsters on field can fight; but spec says "when someone is defeated or both decks are empty" -> count as empty-decks end condition
+                // End-of-turn: same draw rule as main.cpp (both decks empty).
+                if (!gameEnded && game.player1.deck.isEmpty() && game.player2.deck.isEmpty()) {
                     s2.endedByEmptyDecks++; gameEnded = true; break;
                 }
             }
@@ -1067,9 +1076,11 @@ static void sectionG() {
               << " defeats=" << s2.endedByDefeat
               << " emptyDecks=" << s2.endedByEmptyDecks
               << " roundCap=" << s2.endedByRoundCap
+              << " directAttacks=" << totalDirectAttacks
               << " steals=" << s2.steals
               << " trapTriggers=" << s2.trapTriggers
               << " monsterDeaths=" << s2.monsterDeaths
+              << " rejectedAttempts=" << totalRejected
               << " invariantFailures=" << s2.invariantFailures
               << "\n";
 
@@ -1078,10 +1089,417 @@ static void sectionG() {
     check("G: some games ended by defeat", s2.endedByDefeat > 0, "defeats=0");
     check("G: attacks/traps/steals exercised (trapTriggers>0)", s2.trapTriggers > 0, "trapTriggers=0");
     check("G: monster deaths observed", s2.monsterDeaths > 0, "monsterDeaths=0");
-    // steals may be 0 depending on RNG but very unlikely over 500 games; warn not fail
+    check("G: direct attacks observed", totalDirectAttacks > 0, "directAttacks=0");
     if (s2.steals == 0) warn("G: no steals observed in 500 games (unlikely but possible)");
     else pass("G: steals observed (" + std::to_string(s2.steals) + ")");
+    check("G: rejected attempts observed", totalRejected > 0, "rejectedAttempts=0");
 }
+
+static void sectionH() {
+    std::cout << "\n== H) GAME ACTIONS ==\n";
+
+    auto setup = [](TerrainType t = TerrainType::Ocean) {
+        Game g("P1", "P2");
+        g.terrain.current = t;
+        g.player1.actionsLeft = 3;
+        g.player2.actionsLeft = 3;
+        return g;
+    };
+
+    // summon rejects a trap card and does not lose the card
+    {
+        Game g = setup();
+        g.player1.hand.push_back(makeMonster(1, "Trap1", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
+        size_t handBefore = g.player1.hand.size();
+        int actionsBefore = g.player1.actionsLeft;
+        ActionResult r = g.summonMonster(g.player1, 0);
+        check("H: summon rejects trap card", !r.ok && r.messages.size() == 1 && r.messages[0] == "This is not a monster card!",
+              r.ok ? "ok" : (r.messages.empty() ? "no msg" : r.messages[0]));
+        check("H: summon trap reject does not lose card", g.player1.handSize() == (int)handBefore && g.player1.fieldSize() == 0,
+              "hand=" + std::to_string(g.player1.handSize()) + " field=" + std::to_string(g.player1.fieldSize()));
+        check("H: summon trap reject does not consume action", g.player1.actionsLeft == actionsBefore, "actions=" + std::to_string(g.player1.actionsLeft));
+    }
+
+    // summon rejects a full field and does not lose the card
+    {
+        Game g = setup();
+        g.player1.field.push_back(makeMonster(10, "M1", TerrainType::Ocean, 1, 100));
+        g.player1.field.push_back(makeMonster(11, "M2", TerrainType::Ocean, 1, 100));
+        g.player1.field.push_back(makeMonster(12, "M3", TerrainType::Ocean, 1, 100));
+        g.player1.hand.push_back(makeMonster(13, "M4", TerrainType::Ocean, 5, 100));
+        ActionResult r = g.summonMonster(g.player1, 0);
+        check("H: summon rejects full field", !r.ok && !r.messages.empty() && r.messages[0] == "Field is full (max 3)!",
+              r.ok ? "ok" : (r.messages.empty() ? "no msg" : r.messages[0]));
+        check("H: summon full field does not lose card", g.player1.handSize() == 1 && g.player1.fieldSize() == 3,
+              "hand=" + std::to_string(g.player1.handSize()) + " field=" + std::to_string(g.player1.fieldSize()));
+        AttackDefenseCard* stillThere = asAD(g.player1.hand[0].get());
+        check("H: summon full field keeps same card in hand", stillThere && stillThere->id == 13, stillThere ? std::to_string(stillThere->id) : "null");
+    }
+
+    // summon uses an action and sets summonedThisTurn
+    {
+        Game g = setup();
+        g.player1.hand.push_back(makeMonster(20, "Summ", TerrainType::Ocean, 5, 100));
+        ActionResult r = g.summonMonster(g.player1, 0);
+        check("H: summon success", r.ok, r.ok ? "" : (r.messages.empty()?"no msg":r.messages[0]));
+        check("H: summon uses action", g.player1.actionsLeft == 2, "actions=" + std::to_string(g.player1.actionsLeft));
+        AttackDefenseCard* m = asAD(g.player1.field[0].get());
+        check("H: summon sets summonedThisTurn", m && m->summonedThisTurn == true, m ? (m->summonedThisTurn?"true":"false") : "null");
+        check("H: summoned monster has not attacked", m && m->hasAttackedThisTurn == false, m ? (m->hasAttackedThisTurn?"true":"false") : "null");
+    }
+
+    // placeTrap rejects a monster card and does not lose the card
+    {
+        Game g = setup();
+        g.player1.hand.push_back(makeMonster(30, "Mon", TerrainType::Ocean, 5, 100));
+        ActionResult r = g.placeTrap(g.player1, 0);
+        check("H: placeTrap rejects monster card", !r.ok && !r.messages.empty() && r.messages[0] == "This is not a trap card!",
+              r.ok ? "ok" : (r.messages.empty()?"no msg":r.messages[0]));
+        check("H: placeTrap reject does not lose card", g.player1.handSize() == 1 && (int)g.player1.traps.size() == 0,
+              "hand=" + std::to_string(g.player1.handSize()) + " traps=" + std::to_string(g.player1.traps.size()));
+    }
+
+    // placeTrap rejects a 3rd trap and does not lose the card
+    {
+        Game g = setup();
+        g.player1.placeTrap(makeMonster(31, "T1", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
+        g.player1.placeTrap(makeMonster(32, "T2", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
+        g.player1.hand.push_back(makeMonster(33, "T3", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
+        ActionResult r = g.placeTrap(g.player1, 0);
+        check("H: placeTrap rejects 3rd trap", !r.ok && !r.messages.empty() && r.messages[0] == "Trap field is full (max 2)!",
+              r.ok ? "ok" : (r.messages.empty()?"no msg":r.messages[0]));
+        check("H: placeTrap 3rd reject does not lose card", g.player1.handSize() == 1 && (int)g.player1.traps.size() == 2,
+              "hand=" + std::to_string(g.player1.handSize()) + " traps=" + std::to_string(g.player1.traps.size()));
+    }
+
+    // each monster attacks only once per turn but two different monsters can both attack in one turn
+    {
+        Game g = setup(TerrainType::Ocean);
+        g.player1.field.push_back(makeMonster(40, "A1", TerrainType::Ocean, 10, 100));
+        g.player1.field.push_back(makeMonster(41, "A2", TerrainType::Ocean, 10, 100));
+        g.player2.field.push_back(makeMonster(42, "D1", TerrainType::Ocean, 10, 200));
+        g.player2.field.push_back(makeMonster(43, "D2", TerrainType::Ocean, 10, 200));
+
+        ActionResult r1 = g.attackMonster(g.player1, g.player2, 0, 0);
+        ActionResult r2 = g.attackMonster(g.player1, g.player2, 1, 1);
+        check("H: first monster attack succeeds", r1.ok, r1.ok?"":(r1.messages.empty()?"no msg":r1.messages[0]));
+        check("H: second different monster can attack same turn", r2.ok, r2.ok?"":(r2.messages.empty()?"no msg":r2.messages[0]));
+
+        g.player1.actionsLeft = 1;
+        ActionResult r3 = g.attackMonster(g.player1, g.player2, 0, 1);
+        check("H: same monster cannot attack twice in one turn", !r3.ok && !r3.messages.empty() && r3.messages[0] == "This monster already attacked this turn!",
+              r3.ok?"ok":(r3.messages.empty()?"no msg":r3.messages[0]));
+    }
+
+    // attackMonster fails with no actions left
+    {
+        Game g = setup();
+        g.player1.actionsLeft = 0;
+        g.player1.field.push_back(makeMonster(50, "A", TerrainType::Ocean, 10, 100));
+        g.player2.field.push_back(makeMonster(51, "D", TerrainType::Ocean, 10, 100));
+        ActionResult r = g.attackMonster(g.player1, g.player2, 0, 0);
+        check("H: attackMonster fails with no actions left", !r.ok && !r.messages.empty() && r.messages[0] == "No actions left!",
+              r.ok?"ok":(r.messages.empty()?"no msg":r.messages[0]));
+    }
+
+    // attackPlayer fails while the enemy has monsters
+    {
+        Game g = setup();
+        g.player1.field.push_back(makeMonster(60, "A", TerrainType::Ocean, 10, 100));
+        g.player2.field.push_back(makeMonster(61, "D", TerrainType::Ocean, 10, 100));
+        ActionResult r = g.attackPlayer(g.player1, g.player2, 0);
+        check("H: attackPlayer fails while enemy has monsters", !r.ok && !r.messages.empty() && r.messages[0] == "The enemy still has monsters on the field!",
+              r.ok?"ok":(r.messages.empty()?"no msg":r.messages[0]));
+    }
+
+    // attackPlayer fails for a monster with summonedThisTurn
+    {
+        Game g = setup();
+        g.player1.field.push_back(makeMonster(70, "A", TerrainType::Ocean, 10, 100));
+        AttackDefenseCard* m = asAD(g.player1.field[0].get());
+        m->summonedThisTurn = true;
+        ActionResult r = g.attackPlayer(g.player1, g.player2, 0);
+        check("H: attackPlayer fails for summonedThisTurn monster", !r.ok && !r.messages.empty() && r.messages[0] == "This monster was summoned this turn and cannot attack the player directly!",
+              r.ok?"ok":(r.messages.empty()?"no msg":r.messages[0]));
+        check("H: summonedThisTurn direct attack does not consume action", g.player1.actionsLeft == 3, "actions=" + std::to_string(g.player1.actionsLeft));
+    }
+
+    // attackPlayer works after the owner's next beginTurn()
+    {
+        Game g = setup(TerrainType::Ocean);
+        g.player1.hand.push_back(makeMonster(80, "A", TerrainType::Ocean, 50, 100));
+        ActionResult sres = g.summonMonster(g.player1, 0);
+        check("H: summon before direct attack setup ok", sres.ok, sres.ok?"":(sres.messages.empty()?"no msg":sres.messages[0]));
+        AttackDefenseCard* m = asAD(g.player1.field[0].get());
+        check("H: summonedThisTurn set on summon", m && m->summonedThisTurn, "flag missing");
+
+        g.player1.actionsLeft = 0;
+        g.player1.beginTurn(); // resets flags via onTurnStart
+        g.player1.actionsLeft = 3;
+        m = asAD(g.player1.field[0].get());
+        check("H: beginTurn clears summonedThisTurn", m && !m->summonedThisTurn && !m->hasAttackedThisTurn,
+              m ? (std::string(m->summonedThisTurn?"summoned":"") + (m->hasAttackedThisTurn?"attacked":"")) : "null");
+
+        ActionResult r = g.attackPlayer(g.player1, g.player2, 0);
+        check("H: direct attack works after next beginTurn", r.ok, r.ok?"":(r.messages.empty()?"no msg":r.messages[0]));
+        check("H: direct attack dealt expected damage", g.player2.hp == 200 - static_cast<int>(std::lround(50 * g.terrain.getMultiplier(TerrainType::Ocean))),
+              "hp=" + std::to_string(g.player2.hp));
+    }
+
+    // damage equals lround(attack * multiplier) for several terrain/card combinations
+    {
+        Game g1 = setup(TerrainType::Ocean); g1.terrain.loadRules("data/terrain_rules.json");
+        int oceanSame = 200 - static_cast<int>(std::lround(10 * g1.terrain.getMultiplier(TerrainType::Ocean)));
+        g1.player1.field.push_back(makeMonster(90, "O", TerrainType::Ocean, 10, 100));
+        ActionResult r1 = g1.attackPlayer(g1.player1, g1.player2, 0);
+        check("H: direct damage Ocean/Ocean uses lround(attack*multiplier)", r1.ok && g1.player2.hp == oceanSame,
+              "hp=" + std::to_string(g1.player2.hp) + " expected=" + std::to_string(oceanSame));
+
+        Game g2 = setup(TerrainType::Ocean); g2.terrain.loadRules("data/terrain_rules.json");
+        int desertOnOcean = 200 - static_cast<int>(std::lround(10 * g2.terrain.getMultiplier(TerrainType::Desert)));
+        g2.player1.field.push_back(makeMonster(91, "D", TerrainType::Desert, 10, 100));
+        ActionResult r2 = g2.attackPlayer(g2.player1, g2.player2, 0);
+        check("H: direct damage Desert/Ocean uses lround(attack*multiplier)", r2.ok && g2.player2.hp == desertOnOcean,
+              "hp=" + std::to_string(g2.player2.hp) + " expected=" + std::to_string(desertOnOcean));
+
+        Game g3 = setup(TerrainType::Jungle); g3.terrain.loadRules("data/terrain_rules.json");
+        g3.player1.field.push_back(makeMonster(92, "V", TerrainType::Volcano, 33, 100));
+        int expectedV = 200 - static_cast<int>(std::lround(33 * g3.terrain.getMultiplier(TerrainType::Volcano)));
+        ActionResult r3 = g3.attackPlayer(g3.player1, g3.player2, 0);
+        check("H: direct damage Volcano/Jungle uses lround(attack*multiplier)", r3.ok && g3.player2.hp == expectedV,
+              "hp=" + std::to_string(g3.player2.hp) + " expected=" + std::to_string(expectedV));
+
+        Game g4 = setup(TerrainType::Ice); g4.terrain.loadRules("data/terrain_rules.json");
+        g4.player1.field.push_back(makeMonster(93, "M", TerrainType::Mountain, 7, 100));
+        int expectedM = 200 - static_cast<int>(std::lround(7 * g4.terrain.getMultiplier(TerrainType::Mountain)));
+        ActionResult r4 = g4.attackPlayer(g4.player1, g4.player2, 0);
+        check("H: direct damage Mountain/Ice uses lround(attack*multiplier)", r4.ok && g4.player2.hp == expectedM,
+              "hp=" + std::to_string(g4.player2.hp) + " expected=" + std::to_string(expectedM));
+    }
+
+    // HP never goes below 0 and isDefeated is true at 0
+    {
+        Game g = setup(TerrainType::Ocean); g.terrain.loadRules("data/terrain_rules.json");
+        g.player2.hp = 5;
+        g.player1.field.push_back(makeMonster(100, "Big", TerrainType::Ocean, 100, 100));
+        ActionResult r = g.attackPlayer(g.player1, g.player2, 0);
+        check("H: direct attack can defeat player", r.ok, r.ok?"":(r.messages.empty()?"no msg":r.messages[0]));
+        check("H: HP never below 0", g.player2.hp == 0, "hp=" + std::to_string(g.player2.hp));
+        check("H: isDefeated true at 0", g.player2.isDefeated(), "isDefeated=" + std::string(g.player2.isDefeated()?"true":"false"));
+        check("H: checkGameOver detects defeat", g.checkGameOver() && g.gameOver, "gameOver=" + std::string(g.gameOver?"true":"false"));
+    }
+
+    // Bubble Shell blocks a direct attack of damage in 50-80 (trap consumed, HP unchanged) and a trap outside its range stays
+    {
+        // Compute an in-range and out-of-range attack for the actual terrain multiplier.
+        Game g = setup(TerrainType::Ocean); g.terrain.loadRules("data/terrain_rules.json");
+        // Find attack giving damage in [50,80]
+        int inRangeAtk = -1;
+        for (int a = 1; a <= 200; ++a) {
+            int dmg = static_cast<int>(std::lround(a * g.terrain.getMultiplier(TerrainType::Ocean)));
+            if (dmg >= 50 && dmg <= 80) { inRangeAtk = a; break; }
+        }
+        check("H: found in-range Bubble Shell attack for Ocean/Ocean", inRangeAtk > 0, "none");
+        g.player1.field.push_back(makeMonster(110, "A", TerrainType::Ocean, inRangeAtk, 100));
+        g.player2.placeTrap(makeMonster(111, "Bubble", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
+        int hpBefore = g.player2.hp;
+        ActionResult r = g.attackPlayer(g.player1, g.player2, 0);
+        check("H: Bubble Shell blocks direct attack in range", r.ok, r.ok?"":(r.messages.empty()?"no msg":r.messages[0]));
+        check("H: Bubble Shell direct attack no HP loss", g.player2.hp == hpBefore, "hp=" + std::to_string(g.player2.hp));
+        check("H: Bubble Shell consumed on direct attack", g.player2.traps.empty(), "traps=" + std::to_string(g.player2.traps.size()));
+        bool hasStopped = false, hasTriggered = false;
+        for (size_t i=0;i<r.messages.size();++i) { if (r.messages[i] == "The attack was stopped by a trap!") hasStopped = true; if (r.messages[i] == "A trap was triggered!") hasTriggered = true; }
+        check("H: Bubble Shell direct attack messages", hasStopped && !hasTriggered, "msgs=" + std::to_string(r.messages.size()));
+
+        // out of range: damage below 50
+        Game g2 = setup(TerrainType::Ocean); g2.terrain.loadRules("data/terrain_rules.json");
+        int outAtk = 1; // small attack => small damage
+        int outDmg = static_cast<int>(std::lround(outAtk * g2.terrain.getMultiplier(TerrainType::Ocean)));
+        check("H: out-of-range Bubble Shell candidate is out of range", outDmg < 50 || outDmg > 80, "dmg=" + std::to_string(outDmg));
+        g2.player1.field.push_back(makeMonster(112, "A2", TerrainType::Ocean, outAtk, 100));
+        g2.player2.placeTrap(makeMonster(113, "Bubble2", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
+        ActionResult r2 = g2.attackPlayer(g2.player1, g2.player2, 0);
+        check("H: out-of-range Bubble Shell does not block direct attack", r2.ok && g2.player2.hp == 200 - outDmg,
+              "hp=" + std::to_string(g2.player2.hp) + " expected=" + std::to_string(200 - outDmg));
+        check("H: out-of-range Bubble Shell stays", g2.player2.traps.size() == 1, "traps=" + std::to_string(g2.player2.traps.size()));
+    }
+
+    // Agulid lbiḥar steals a qualifying Ocean attacker during a direct attack (monster moves, no HP lost)
+    {
+        Game g = setup(TerrainType::Ocean); g.terrain.loadRules("data/terrain_rules.json");
+        auto atk = makeMonster(120, "Octo", TerrainType::Ocean, 80, 120, "common");
+        AttackDefenseCard* atkPtr = atk.get();
+        g.player1.field.push_back(std::move(atk));
+        g.player2.placeTrap(makeMonster(121, "Ag", TerrainType::Ocean, 0, 0, "legendary", true, "Agulid lbi\xE1\xB8" "\xA5" "ar"));
+        int hpBefore = g.player2.hp;
+        ActionResult r = g.attackPlayer(g.player1, g.player2, 0);
+        check("H: Agulid direct attack returns ok (action performed)", r.ok, r.ok?"":(r.messages.empty()?"no msg":r.messages[0]));
+        check("H: Agulid direct attack steals monster to defender field", g.player2.fieldSize() == 1 && g.player1.fieldSize() == 0,
+              "p2field=" + std::to_string(g.player2.fieldSize()) + " p1field=" + std::to_string(g.player1.fieldSize()));
+        check("H: Agulid stolen monster is same object", g.player2.fieldSize() == 1 && g.player2.field[0].get() == atkPtr, "ptr mismatch");
+        check("H: Agulid direct attack no HP lost", g.player2.hp == hpBefore, "hp=" + std::to_string(g.player2.hp));
+        check("H: Agulid trap consumed on direct attack", g.player2.traps.empty(), "traps=" + std::to_string(g.player2.traps.size()));
+        bool hasStopped = false;
+        for (size_t i=0;i<r.messages.size();++i) if (r.messages[i] == "The attack was stopped by a trap!") hasStopped = true;
+        check("H: Agulid direct attack stopped message", hasStopped, "missing stopped msg");
+    }
+
+    // removeDeadMonsters returns the messages and removes the monsters
+    {
+        Game g = setup();
+        auto m1 = makeMonster(130, "Dead1", TerrainType::Ocean, 1, 0);
+        m1->hp = 0;
+        auto m2 = makeMonster(131, "Alive", TerrainType::Ocean, 1, 50);
+        auto m3 = makeMonster(132, "Dead2", TerrainType::Ocean, 1, 0);
+        m3->hp = 0;
+        g.player1.field.push_back(std::move(m1));
+        g.player1.field.push_back(std::move(m2));
+        g.player1.field.push_back(std::move(m3));
+        std::vector<std::string> msgs = g.removeDeadMonsters(g.player1);
+        check("H: removeDeadMonsters removes only dead", g.player1.fieldSize() == 1, "field=" + std::to_string(g.player1.fieldSize()));
+        AttackDefenseCard* survivor = asAD(g.player1.field[0].get());
+        check("H: removeDeadMonsters keeps alive monster", survivor && survivor->name == "Alive", survivor?survivor->name:"null");
+        bool hasD1=false, hasD2=false;
+        for (size_t i=0;i<msgs.size();++i) { if (msgs[i] == "Dead1 has been defeated!") hasD1=true; if (msgs[i] == "Dead2 has been defeated!") hasD2=true; }
+        check("H: removeDeadMonsters returns defeat messages", msgs.size() == 2 && hasD1 && hasD2, "msgs=" + std::to_string(msgs.size()));
+    }
+
+    // the 10% death penalty is still applied through the Game actions
+    {
+        Game g = setup(TerrainType::Ocean); g.terrain.loadRules("data/terrain_rules.json");
+        // attacker strong enough to kill defender (Ocean same-terrain bonus applies); defender maxHp 200 => 10% = 20
+        // Use a very large attack to guarantee lethal regardless of multiplier.
+        g.player1.field.push_back(makeMonster(140, "Att", TerrainType::Ocean, 500, 100));
+        g.player2.field.push_back(makeMonster(141, "Def", TerrainType::Ocean, 10, 200));
+        int p2HpBefore = g.player2.hp;
+        ActionResult r = g.attackMonster(g.player1, g.player2, 0, 0);
+        check("H: attackMonster kills and applies penalty", r.ok, r.ok?"":(r.messages.empty()?"no msg":r.messages[0]));
+        check("H: defender field cleared after lethal", g.player2.fieldSize() == 0, "field=" + std::to_string(g.player2.fieldSize()));
+        check("H: 10% death penalty applied through Game action", g.player2.hp == p2HpBefore - 20, "hp=" + std::to_string(g.player2.hp) + " expected=" + std::to_string(p2HpBefore - 20));
+        bool hasDefeated = false;
+        for (size_t i=0;i<r.messages.size();++i) if (r.messages[i] == "Def has been defeated!") hasDefeated = true;
+        check("H: defeat message returned through Game action", hasDefeated, "missing");
+    }
+
+    // Black Sea Mist Entity reflects the FULL incoming damage; the 5% is only the chance of reflecting.
+    {
+        const int kMaxAttempts = 20000;
+        const int kMinRateTriggers = 2000;
+        int triggers = 0;
+        int reflects = 0;
+        int firstAtkHp = -1;
+        int firstDefHp = -1;
+        int firstTraps = -1;
+        Terrain base; base.current = TerrainType::Ocean;
+        int expectedDamage = static_cast<int>(std::lround(100 * base.getMultiplier(TerrainType::Jungle)));
+        check("H: Ocean field + Jungle attacker has multiplier 1.00", expectedDamage == 100, "damage=" + std::to_string(expectedDamage));
+        check("H: reflect test damage is in Black Sea Mist range 50-120", expectedDamage >= 50 && expectedDamage <= 120,
+              "damage=" + std::to_string(expectedDamage));
+
+        for (int i = 0; i < kMaxAttempts; ++i) {
+            // Fresh objects on every attempt: traps consume themselves and reflect is random.
+            Player a("A", 200);
+            Player d("D", 200);
+            Terrain tr; tr.current = TerrainType::Ocean; // default table: Ocean/Jungle = 0 => multiplier 1.00
+            auto at = makeMonster(200, "Atk", TerrainType::Jungle, 100, 500);
+            auto de = makeMonster(201, "Def", TerrainType::Ocean, 10, 500);
+            d.placeTrap(makeMonster(202, "Mist", TerrainType::Ocean, 0, 0, "rare", true, "Black Sea Mist Entity"));
+            AttackDefenseCard* atp = at.get();
+            AttackDefenseCard* dep = de.get();
+            a.field.push_back(std::move(at));
+            d.field.push_back(std::move(de));
+            BattleSystem::attack(a, d, *atp, *dep, tr);
+            if (d.traps.empty()) {
+                triggers++;
+                if (atp->hp < 500) {
+                    reflects++;
+                    if (firstAtkHp < 0) {
+                        firstAtkHp = atp->hp;
+                        firstDefHp = dep->hp;
+                        firstTraps = static_cast<int>(d.traps.size());
+                    }
+                }
+            }
+            if (reflects > 0 && triggers >= kMinRateTriggers) break;
+        }
+
+        check("H: Black Sea Mist reflected on a monster attack within 20000 attempts", reflects > 0,
+              "triggers=" + std::to_string(triggers) + " reflects=" + std::to_string(reflects));
+        check("H: reflected monster attack costs attacker FULL damage", firstAtkHp == 500 - expectedDamage,
+              "attackerHp=" + std::to_string(firstAtkHp) + " expected=" + std::to_string(500 - expectedDamage));
+        check("H: reflected monster attack deals 0 to defender monster", firstDefHp == 500,
+              "defenderHp=" + std::to_string(firstDefHp));
+        check("H: reflected monster attack consumes the trap", firstTraps == 0,
+              "traps=" + std::to_string(firstTraps));
+        double reflectRate = triggers > 0 ? (100.0 * reflects / triggers) : 0.0;
+        check("H: Black Sea Mist monster reflect rate between 1% and 10% of triggers",
+              reflectRate >= 1.0 && reflectRate <= 10.0,
+              "triggers=" + std::to_string(triggers) + " reflects=" + std::to_string(reflects) + " rate=" + std::to_string(reflectRate) + "%");
+    }
+
+    // The same full-damage reflect applies through Game::attackPlayer (direct attack).
+    {
+        const int kMaxAttempts = 20000;
+        int expectedDamage = 100; // Ocean field + Jungle attacker, multiplier 1.00
+        bool reflected = false;
+        int attackerHpAfter = -1;
+        int defenderHpAfter = -1;
+        int trapsAfter = -1;
+        bool actionOk = false;
+        for (int i = 0; i < kMaxAttempts; ++i) {
+            Game g("P1", "P2");
+            g.terrain.current = TerrainType::Ocean;
+            g.player1.actionsLeft = 3;
+            g.player2.actionsLeft = 3;
+            auto at = makeMonster(210, "Atk", TerrainType::Jungle, 100, 500);
+            AttackDefenseCard* atp = at.get();
+            g.player1.field.push_back(std::move(at));
+            g.player2.placeTrap(makeMonster(211, "Mist", TerrainType::Ocean, 0, 0, "rare", true, "Black Sea Mist Entity"));
+            ActionResult r = g.attackPlayer(g.player1, g.player2, 0);
+            if (atp->hp < 500) {
+                reflected = true;
+                attackerHpAfter = atp->hp;
+                defenderHpAfter = g.player2.hp;
+                trapsAfter = static_cast<int>(g.player2.traps.size());
+                actionOk = r.ok;
+                break;
+            }
+        }
+        check("H: Black Sea Mist reflected on a direct attack within 20000 attempts", reflected, "never reflected");
+        check("H: reflected direct attack costs attacker FULL damage", attackerHpAfter == 500 - expectedDamage,
+              "attackerHp=" + std::to_string(attackerHpAfter) + " expected=" + std::to_string(500 - expectedDamage));
+        check("H: reflected direct attack leaves defender player HP unchanged", defenderHpAfter == 200,
+              "defenderHp=" + std::to_string(defenderHpAfter));
+        check("H: reflected direct attack consumes the trap", trapsAfter == 0, "traps=" + std::to_string(trapsAfter));
+        check("H: reflected direct attack action still succeeds", actionOk, "action failed");
+    }
+
+    // Death penalty uses Player::onMonsterDeath(monster.maxHp), even if the monster was damaged earlier.
+    {
+        const int maxHps[] = {80, 110, 190, 500};
+        for (int i = 0; i < 4; ++i) {
+            int maxHp = maxHps[i];
+            Player p("P", 200);
+            auto m = makeMonster(220 + i, "Victim", TerrainType::Ocean, 1, maxHp);
+            AttackDefenseCard* mp = m.get();
+            mp->hp = 0; // monster died
+            p.field.push_back(std::move(m));
+            p.onMonsterDeath(mp->maxHp);
+            check("H: onMonsterDeath " + std::to_string(maxHp) + " costs " + std::to_string(maxHp / 10) + " HP",
+                  p.hp == 200 - maxHp / 10, "hp=" + std::to_string(p.hp));
+        }
+
+        Player p("P", 200);
+        auto m = makeMonster(230, "Damaged", TerrainType::Ocean, 1, 100);
+        AttackDefenseCard* mp = m.get();
+        mp->hp = 5; // damaged earlier; penalty must still use maxHp (100), not current hp (5)
+        p.field.push_back(std::move(m));
+        p.onMonsterDeath(mp->maxHp);
+        check("H: onMonsterDeath of previously damaged monster still uses maxHp", p.hp == 190,
+              "hp=" + std::to_string(p.hp));
+    }
+}
+
 int main() {
     std::cout << "=== game-card self tests ===\n";
     std::cout << "Working dir: " << fs::current_path().generic_string() << "\n";
@@ -1103,6 +1521,7 @@ int main() {
         sectionE();
         sectionF(tmp);
         sectionG();
+        sectionH();
     } catch (const std::exception& e) {
         fail("UNCAUGHT EXCEPTION", std::string(e.what()));
     } catch (...) {

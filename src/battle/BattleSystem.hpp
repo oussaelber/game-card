@@ -7,13 +7,9 @@
 #include "AbilitySystem.hpp"
 
 class BattleSystem {
-public:
-    //Executes one monster attacking another monster
-    static void attack(Player& attacker, Player& defender, AttackDefenseCard& attackerCard, AttackDefenseCard& defenderCard, const Terrain& terrain){
-        // Calculate base damage with terrain bonus
-        float multiplier = terrain.getMultiplier(attackerCard.terrainType);
-        int   damage     = static_cast<int>(std::lround(attackerCard.attack * multiplier));
-
+private:
+    // Runs the defender's trap loop. Returns true when the attack is cancelled (blocked or stolen).
+    static bool resolveTraps(Player& attacker, Player& defender, AttackDefenseCard& attackerCard, int damage) {
         // Check the defender's traps in order; the first one whose conditions are met triggers
         for (size_t i = 0; i < defender.traps.size(); i++) {
             AttackDefenseCard* trapCard = dynamic_cast<AttackDefenseCard*>(defender.traps[i].get());
@@ -37,16 +33,40 @@ public:
                     }
                 }
             } else if (result.reflected) {
-                // Damage bounces back to the attacker's monster
+                // Damage bounces back to the attacker's monster (full incoming damage)
                 applyDamageToMonster(attacker, attackerCard, damage);
             }
 
-            if (result.blocked) return; // the attack is cancelled
-            break;                      // a trap triggered but did not block: continue the attack
+            if (result.blocked) return true; // the attack is cancelled
+            break;                          // a trap triggered but did not block: continue the attack
         }
+        return false;
+    }
+
+public:
+    //Executes one monster attacking another monster
+    static void attack(Player& attacker, Player& defender, AttackDefenseCard& attackerCard, AttackDefenseCard& defenderCard, const Terrain& terrain){
+        // Calculate base damage with terrain bonus
+        float multiplier = terrain.getMultiplier(attackerCard.terrainType);
+        int   damage     = static_cast<int>(std::lround(attackerCard.attack * multiplier));
+
+        if (resolveTraps(attacker, defender, attackerCard, damage)) return;
 
         // Apply damage to the defending monster
         applyDamageToMonster(defender, defenderCard, damage);
+    }
+
+    // Executes a direct attack against the enemy player (only valid when defender.field is empty).
+    // Traps trigger first; on a normal hit the defender player loses HP.
+    static void attackPlayer(Player& attacker, Player& defender, AttackDefenseCard& attackerCard, const Terrain& terrain) {
+        // Calculate base damage with terrain bonus (same rule as monster-vs-monster)
+        float multiplier = terrain.getMultiplier(attackerCard.terrainType);
+        int   damage     = static_cast<int>(std::lround(attackerCard.attack * multiplier));
+
+        if (resolveTraps(attacker, defender, attackerCard, damage)) return;
+
+        // No trap stopped the attack: damage goes to the defending player
+        defender.takeDamage(damage);
     }
 
 private:
@@ -58,4 +78,4 @@ private:
             owner.onMonsterDeath(monster.maxHp);//use original hp
         }
     }
-}; 
+};
