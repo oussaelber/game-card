@@ -5,6 +5,7 @@
 #include <iostream>
 #include <fstream>
 #include <sstream>
+#include <streambuf>
 #include <string>
 #include <vector>
 #include <memory>
@@ -29,6 +30,7 @@
 #include "battle/BattleSystem.hpp"
 #include "battle/AbilitySystem.hpp"
 #include "battle/MonsterAbilities.hpp"
+#include "core/Localization.hpp"
 
 namespace fs = std::filesystem;
 
@@ -36,16 +38,32 @@ static int g_pass = 0;
 static int g_fail = 0;
 static int g_warn = 0;
 
+// Section G silences std::cout; failures/warnings and its stats stay visible on stderr.
+static bool g_silenceSectionG = false;
+
+struct NullStreamBuf : std::streambuf {
+    int overflow(int c) override { return c; }
+};
+
+struct ScopedSilentCout {
+    NullStreamBuf buffer;
+    std::streambuf* old;
+    ScopedSilentCout() : old(std::cout.rdbuf(&buffer)) { g_silenceSectionG = true; }
+    ~ScopedSilentCout() { g_silenceSectionG = false; std::cout.rdbuf(old); }
+};
+
+static std::ostream& reportOut() { return g_silenceSectionG ? std::cerr : std::cout; }
+
 static void pass(const std::string& name) {
     std::cout << "PASS - " << name << "\n";
     g_pass++;
 }
 static void fail(const std::string& name, const std::string& detail) {
-    std::cout << "FAIL - " << name << ": " << detail << "\n";
+    reportOut() << "FAIL - " << name << ": " << detail << "\n";
     g_fail++;
 }
 static void warn(const std::string& detail) {
-    std::cout << "WARN - " << detail << "\n";
+    reportOut() << "WARN - " << detail << "\n";
     g_warn++;
 }
 static void check(const std::string& name, bool ok, const std::string& detail = "") {
@@ -121,6 +139,36 @@ static std::unique_ptr<AttackDefenseCard> makeMonster(
 }
 
 static AttackDefenseCard* asAD(Card* c) { return dynamic_cast<AttackDefenseCard*>(c); }
+static std::string renderMessages(const std::vector<Message>& msgs) {
+    std::string out;
+    for (size_t i = 0; i < msgs.size(); ++i) {
+        if (i > 0) out += "\n";
+        out += Localization::get().render(msgs[i]);
+    }
+    return out;
+}
+static bool hasMessageText(const std::vector<Message>& msgs, const std::string& text) {
+    for (size_t i = 0; i < msgs.size(); ++i) if (Localization::get().render(msgs[i]) == text) return true;
+    return false;
+}
+static std::string firstMessageText(const std::vector<Message>& msgs) {
+    if (msgs.empty()) return "";
+    return Localization::get().render(msgs[0]);
+}
+static void setupEnglishLocalizationForTests() {
+    static bool loaded = false;
+    if (loaded) return;
+    Localization& loc = Localization::get();
+    if (!loc.loadFallback("data/lang/en.json")) {
+        std::cerr << "Error: could not load language file: data/lang/en.json\n";
+        std::exit(1);
+    }
+    if (!loc.load("data/lang/en.json")) {
+        std::cerr << "Error: could not load language file: data/lang/en.json\n";
+        std::exit(1);
+    }
+    loaded = true;
+}
 
 static int expectedPercentDamage(int attack, int bonusPercent) {
     int d = static_cast<int>(std::lround(attack * (100 + bonusPercent) / 100.0));
@@ -839,7 +887,7 @@ static void sectionE() {
               rate >= 1.0 && rate <= 10.0,
               "reflected=" + std::to_string(reflected) + " rate=" + std::to_string(rate) + "%");
     }
-    // Agulid lbiḥar steals only Ocean + common/rare when owner has fewer than 3 monsters
+    // Agulid lbiÃ¡Â¸Â¥ar steals only Ocean + common/rare when owner has fewer than 3 monsters
     {
         // qualifying: Ocean common, owner has room -> stolen
         Player attacker("A", 200);
@@ -1162,6 +1210,14 @@ struct SimStats {
     int monsterDeaths = 0;
     int poisonings = 0;
     int poisonDeaths = 0;
+    int kingsSummoned = 0;
+    int kingsKilled = 0;
+    int turnsSkipped = 0;
+    int sacrifices = 0;
+    int rejectedSummonsKingAlready = 0;
+    int rejectedSummonsKingNotReady = 0;
+    int rejectedSummonsBlockedByKing = 0;
+    int rejectedSummonsOnlyLegendary = 0;
     int invariantFailures = 0;
 };
 
@@ -1191,12 +1247,15 @@ static bool checkInvariants(const Player& p1, const Player& p2, int totalCards, 
         if (p.handSize() > Player::HAND_SIZE) bad("handSize > HAND_SIZE: " + std::to_string(p.handSize()));
         if (!p.deck.isEmpty() && p.handSize() != Player::HAND_SIZE) bad("hand not refilled while deck has cards: " + std::to_string(p.handSize()));
         for (int i = 0; i < p.handSize(); ++i) if (!p.hand[i]) bad("null in hand at " + std::to_string(i));
+        int livingKings = 0;
         for (int i = 0; i < p.fieldSize(); ++i) {
             if (!p.field[i]) { bad("null in field at " + std::to_string(i)); continue; }
             AttackDefenseCard* m = dynamic_cast<AttackDefenseCard*>(p.field[i].get());
             if (m && m->hp <= 0) bad("monster with hp<=0 still on field: " + m->name + " hp=" + std::to_string(m->hp));
             if (m && m->poisonTurnsLeft < 0) bad("poisonTurnsLeft negative: " + m->name + " turns=" + std::to_string(m->poisonTurnsLeft));
+            if (m && !m->isTrap && m->rarity == "king" && m->hp > 0) livingKings++;
         }
+        if (livingKings > 1) bad("more than one living king on field: " + std::to_string(livingKings));
         for (int i = 0; i < (int)p.traps.size(); ++i) if (!p.traps[i]) bad("null in traps at " + std::to_string(i));
         return ok;
     };
@@ -1234,6 +1293,45 @@ static void addBotHandBuiltDeck(Player& player, int idOffset) {
     player.refillHand();
 }
 
+static void addKingFocusedDeck(Player& player, int idOffset) {
+    for (int i = 0; i < 2; ++i) {
+        player.deck.addCard(makeMonster(idOffset + i, "FocusKing", TerrainType::Ocean, 200, 500, "king"));
+    }
+    for (int i = 0; i < 4; ++i) {
+        player.deck.addCard(makeMonster(idOffset + 2 + i, "FocusLegend", TerrainType::Ocean, 150, 180, "legendary"));
+    }
+    for (int i = 0; i < 4; ++i) {
+        player.deck.addCard(makeMonster(idOffset + 6 + i, "FocusRare", TerrainType::Ocean, 100, 130, "rare"));
+    }
+    player.deck.addCard(makeMonster(idOffset + 10, "FocusCommon", TerrainType::Ocean, 60, 90));
+    player.deck.addCard(makeMonster(idOffset + 11, "FocusBubble", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
+    player.refillHand();
+}
+
+static bool kingReadyFor(const Player& player, TerrainType type) {
+    int ti = static_cast<int>(type);
+    if (ti < 0 || ti >= 6) return false;
+    return player.sacrificedLegendary[ti] >= Game::KING_LEGENDARY_SACRIFICES
+        || player.sacrificedRare[ti] >= Game::KING_RARE_SACRIFICES;
+}
+
+static int findHandRarity(const Player& player, const std::string& rarity) {
+    for (int i = 0; i < player.handSize(); ++i) {
+        AttackDefenseCard* card = asAD(player.hand[i].get());
+        if (card && !card->isTrap && card->rarity == rarity) return i;
+    }
+    return -1;
+}
+
+static int findSacrificeIndex(const Player& player) {
+    for (int i = 0; i < player.fieldSize(); ++i) {
+        AttackDefenseCard* card = asAD(player.field[i].get());
+        if (!card || card->isTrap || card->hp <= 0) continue;
+        if (card->rarity == "rare" || card->rarity == "legendary") return i;
+    }
+    return -1;
+}
+
 static SimStats mergeSimStats(const SimStats& a, const SimStats& b) {
     SimStats r;
     r.games = a.games + b.games;
@@ -1246,12 +1344,20 @@ static SimStats mergeSimStats(const SimStats& a, const SimStats& b) {
     r.monsterDeaths = a.monsterDeaths + b.monsterDeaths;
     r.poisonings = a.poisonings + b.poisonings;
     r.poisonDeaths = a.poisonDeaths + b.poisonDeaths;
+    r.kingsSummoned = a.kingsSummoned + b.kingsSummoned;
+    r.kingsKilled = a.kingsKilled + b.kingsKilled;
+    r.turnsSkipped = a.turnsSkipped + b.turnsSkipped;
+    r.sacrifices = a.sacrifices + b.sacrifices;
+    r.rejectedSummonsKingAlready = a.rejectedSummonsKingAlready + b.rejectedSummonsKingAlready;
+    r.rejectedSummonsKingNotReady = a.rejectedSummonsKingNotReady + b.rejectedSummonsKingNotReady;
+    r.rejectedSummonsBlockedByKing = a.rejectedSummonsBlockedByKing + b.rejectedSummonsBlockedByKing;
+    r.rejectedSummonsOnlyLegendary = a.rejectedSummonsOnlyLegendary + b.rejectedSummonsOnlyLegendary;
     r.invariantFailures = a.invariantFailures + b.invariantFailures;
     return r;
 }
 
 static void printSimStats(const std::string& label, const SimStats& s, int rejected, int direct) {
-    std::cout << "SIM_STATS variant=" << label
+    reportOut() << "SIM_STATS variant=" << label
               << " games=" << s.games
               << " defeats=" << s.endedByDefeat
               << " drawsNoPlayerCanAct=" << s.drawsNoPlayerCanAct
@@ -1263,12 +1369,20 @@ static void printSimStats(const std::string& label, const SimStats& s, int rejec
               << " monsterDeaths=" << s.monsterDeaths
               << " poisonings=" << s.poisonings
               << " poisonDeaths=" << s.poisonDeaths
+              << " kingsSummoned=" << s.kingsSummoned
+              << " kingsKilled=" << s.kingsKilled
+              << " turnsSkipped=" << s.turnsSkipped
+              << " sacrifices=" << s.sacrifices
+              << " rejectedSummonsKingAlready=" << s.rejectedSummonsKingAlready
+              << " rejectedSummonsKingNotReady=" << s.rejectedSummonsKingNotReady
+              << " rejectedSummonsBlockedByKing=" << s.rejectedSummonsBlockedByKing
+              << " rejectedSummonsOnlyLegendary=" << s.rejectedSummonsOnlyLegendary
               << " rejectedAttempts=" << rejected
               << " invariantFailures=" << s.invariantFailures
               << "\n";
 }
 
-static void runBotSimulation(const std::string& label, bool useRealCards, int games, unsigned seed,
+static void runBotSimulation(const std::string& label, bool useRealCards, bool kingFocus, int games, unsigned seed,
                              SimStats& stats, int& totalRejected, int& totalDirectAttacks) {
     std::mt19937 rng(seed);
     const int kSafetyCapRounds = Game::MAX_ROUNDS + 5;
@@ -1279,6 +1393,10 @@ static void runBotSimulation(const std::string& label, bool useRealCards, int ga
         int loaded = 0;
         if (useRealCards) {
             loaded = game.loadCards("data/cards/ocean_cards.json");
+        } else if (kingFocus) {
+            addKingFocusedDeck(game.player1, 0);
+            addKingFocusedDeck(game.player2, 100);
+            loaded = 24;
         } else {
             addBotHandBuiltDeck(game.player1, 0);
             addBotHandBuiltDeck(game.player2, 100);
@@ -1295,6 +1413,11 @@ static void runBotSimulation(const std::string& label, bool useRealCards, int ga
             if (noPlayerCanAct(gameRef)) stats.drawsNoPlayerCanAct++;
             else stats.drawsRoundLimit++;
         };
+        auto countKingDeaths = [&](const std::vector<Message>& msgs) {
+            for (size_t mi = 0; mi < msgs.size(); ++mi) {
+                if (msgs[mi].key == "msg.king_defeated_skip") stats.kingsKilled++;
+            }
+        };
 
         while (!gameEnded && round < kSafetyCapRounds) {
             round++;
@@ -1302,12 +1425,20 @@ static void runBotSimulation(const std::string& label, bool useRealCards, int ga
                 Player& cur = (side == 0) ? game.player1 : game.player2;
                 Player& opp = (side == 0) ? game.player2 : game.player1;
 
-                // Silent turn start: reset flags, tick poison and clean up defeated monsters.
-                std::vector<std::string> startMessages = game.startTurn(cur);
-                for (size_t mi = 0; mi < startMessages.size(); ++mi) {
-                    if (startMessages[mi].find("has been defeated!") != std::string::npos) {
-                        stats.poisonDeaths++;
-                        removedFromGame++;
+                // A king-death skip is consumed before startTurn, so poison and flags stay untouched.
+                bool skipped = cur.skipNextTurn;
+                if (skipped) {
+                    cur.skipNextTurn = false;
+                    stats.turnsSkipped++;
+                } else {
+                    // Silent turn start: reset flags, tick poison and clean up defeated monsters.
+                    std::vector<Message> startMessages = game.startTurn(cur);
+                    countKingDeaths(startMessages);
+                    for (size_t mi = 0; mi < startMessages.size(); ++mi) {
+                        if (Localization::get().render(startMessages[mi]).find("has been defeated!") != std::string::npos) {
+                            stats.poisonDeaths++;
+                            removedFromGame++;
+                        }
                     }
                 }
                 if (game.checkGameOver()) { stats.endedByDefeat++; gameEnded = true; break; }
@@ -1316,13 +1447,14 @@ static void runBotSimulation(const std::string& label, bool useRealCards, int ga
                     gameEnded = true;
                     break;
                 }
+                if (skipped) continue;
 
                 int guard = 0;
                 while (cur.actionsLeft > 0 && !gameEnded && guard < 40) {
                     guard++;
-                    std::uniform_int_distribution<int> actionPick(0, 5);
+                    std::uniform_int_distribution<int> actionPick(0, 6);
                     int action = actionPick(rng);
-                    // 0=summon,1=placeTrap,2=attackMonster,3=attackPlayer,4=end,5=random invalid index action
+                    // 0=summon,1=placeTrap,2=attackMonster,3=attackPlayer,4=end,5=random invalid index action,6=sacrifice
                     if (action == 4) break;
 
                     int handMax = std::max(0, cur.handSize() - 1);
@@ -1334,6 +1466,31 @@ static void runBotSimulation(const std::string& label, bool useRealCards, int ga
                     int handIdx = handIdxDist(rng);
                     int fIdx = fieldIdxDist(rng);
                     int tIdx = oppIdxDist(rng);
+
+                    if (kingFocus) {
+                        int kingIdx = findHandRarity(cur, "king");
+                        if (kingIdx >= 0) {
+                            AttackDefenseCard* kingCard = asAD(cur.hand[kingIdx].get());
+                            if (kingCard && kingReadyFor(cur, kingCard->terrainType)) {
+                                action = 0;
+                                handIdx = kingIdx;
+                            }
+                        }
+                        if (action != 0) {
+                            int sacIdx = findSacrificeIndex(cur);
+                            if (sacIdx >= 0) {
+                                AttackDefenseCard* sac = asAD(cur.field[sacIdx].get());
+                                if (sac && !kingReadyFor(cur, sac->terrainType)) {
+                                    action = 6;
+                                    fIdx = sacIdx;
+                                }
+                            }
+                        }
+                    }
+
+                    AttackDefenseCard* summonCard = (action == 0 && handIdx >= 0 && handIdx < cur.handSize())
+                        ? asAD(cur.hand[handIdx].get()) : nullptr;
+                    const bool summonWasKing = summonCard && summonCard->rarity == "king";
 
                     int oppTrapsBefore = (int)opp.traps.size();
                     int oppFieldBefore = opp.fieldSize();
@@ -1350,6 +1507,8 @@ static void runBotSimulation(const std::string& label, bool useRealCards, int ga
                         res = game.attackMonster(cur, opp, fIdx, tIdx);
                     } else if (action == 3) {
                         res = game.attackPlayer(cur, opp, fIdx);
+                    } else if (action == 6) {
+                        res = game.sacrificeMonster(cur, fIdx);
                     } else {
                         std::uniform_int_distribution<int> badPick(0, 2);
                         int bad = badPick(rng);
@@ -1359,6 +1518,15 @@ static void runBotSimulation(const std::string& label, bool useRealCards, int ga
                     }
 
                     if (!res.ok) {
+                        if (action == 0) {
+                            for (size_t mi = 0; mi < res.messages.size(); ++mi) {
+                                const std::string& key = res.messages[mi].key;
+                                if (key == "msg.king_already") stats.rejectedSummonsKingAlready++;
+                                else if (key == "msg.king_not_ready") stats.rejectedSummonsKingNotReady++;
+                                else if (key == "msg.summon_blocked_by_king") stats.rejectedSummonsBlockedByKing++;
+                                else if (key == "msg.summon_only_legendary") stats.rejectedSummonsOnlyLegendary++;
+                            }
+                        }
                         totalRejected++;
                         int afterTotalRejected = countAllCards(game.player1, game.player2) + removedFromGame;
                         if (afterTotalRejected != totalCards) {
@@ -1377,11 +1545,17 @@ static void runBotSimulation(const std::string& label, bool useRealCards, int ga
                     }
 
                     for (size_t mi = 0; mi < res.messages.size(); ++mi) {
-                        if (res.messages[mi].find("is poisoned!") != std::string::npos) stats.poisonings++;
-                        if (res.messages[mi].find("has been defeated!") != std::string::npos) {
+                        if (Localization::get().render(res.messages[mi]).find("is poisoned!") != std::string::npos) stats.poisonings++;
+                        if (Localization::get().render(res.messages[mi]).find("has been defeated!") != std::string::npos) {
                             stats.monsterDeaths++;
                             removedFromGame++;
                         }
+                    }
+                    countKingDeaths(res.messages);
+                    if (action == 0 && summonWasKing) stats.kingsSummoned++;
+                    if (action == 6) {
+                        stats.sacrifices++;
+                        removedFromGame++;
                     }
                     if ((int)opp.traps.size() < oppTrapsBefore) {
                         int consumed = oppTrapsBefore - (int)opp.traps.size();
@@ -1445,39 +1619,55 @@ static void runBotSimulation(const std::string& label, bool useRealCards, int ga
 }
 
 static void sectionG() {
-    std::cout << "\n== G) BOT SIMULATION ==\n";
+    reportOut() << "\n== G) BOT SIMULATION ==\n";
 
     const int kHandGames = 100;
     const int kRealGames = 500;
+    const int kKingGames = 200;
     SimStats hand;
     SimStats real;
+    SimStats kings;
     int handRejected = 0;
     int handDirect = 0;
     int realRejected = 0;
     int realDirect = 0;
+    int kingsRejected = 0;
+    int kingsDirect = 0;
 
-    runBotSimulation("hand-built", false, kHandGames, 20240601u, hand, handRejected, handDirect);
-    runBotSimulation("real-data", true, kRealGames, 20240602u, real, realRejected, realDirect);
+    runBotSimulation("hand-built", false, false, kHandGames, 20240601u, hand, handRejected, handDirect);
+    runBotSimulation("real-data", true, false, kRealGames, 20240602u, real, realRejected, realDirect);
+    runBotSimulation("king-focused", false, true, kKingGames, 20240603u, kings, kingsRejected, kingsDirect);
 
     printSimStats("hand-built", hand, handRejected, handDirect);
     printSimStats("real-data", real, realRejected, realDirect);
-    SimStats all = mergeSimStats(hand, real);
-    printSimStats("combined", all, handRejected + realRejected, handDirect + realDirect);
+    printSimStats("king-focused", kings, kingsRejected, kingsDirect);
+    SimStats all = mergeSimStats(mergeSimStats(hand, real), kings);
+    printSimStats("combined", all, handRejected + realRejected + kingsRejected,
+                  handDirect + realDirect + kingsDirect);
 
     check("G: 100 hand-built games completed", hand.games == kHandGames, "games=" + std::to_string(hand.games));
     check("G: 500 real-data games completed", real.games == kRealGames, "games=" + std::to_string(real.games));
+    check("G: 200 king-focused games completed", kings.games == kKingGames, "games=" + std::to_string(kings.games));
     check("G: no invariant failures", all.invariantFailures == 0, "failures=" + std::to_string(all.invariantFailures));
     check("G: no game hit hard safety cap", all.hardCap == 0, "hardCap=" + std::to_string(all.hardCap));
     check("G: some games ended by defeat", all.endedByDefeat > 0, "defeats=0");
     check("G: draw rule exercised", all.drawsNoPlayerCanAct + all.drawsRoundLimit > 0, "draws=0");
     check("G: attacks/traps/triggers exercised (trapTriggers>0)", all.trapTriggers > 0, "trapTriggers=0");
     check("G: monster deaths observed", all.monsterDeaths > 0, "monsterDeaths=0");
-    check("G: direct attacks observed", handDirect + realDirect > 0, "directAttacks=0");
+    check("G: direct attacks observed", handDirect + realDirect + kingsDirect > 0, "directAttacks=0");
     if (all.steals == 0) warn("G: no steals observed (unlikely but possible)");
     else pass("G: steals observed (" + std::to_string(all.steals) + ")");
-    check("G: rejected attempts observed", handRejected + realRejected > 0, "rejectedAttempts=0");
+    check("G: rejected attempts observed", handRejected + realRejected + kingsRejected > 0, "rejectedAttempts=0");
     check("G: poisonings observed", all.poisonings > 0, "poisonings=0");
     check("G: poison deaths observed", all.poisonDeaths > 0, "poisonDeaths=0");
+    check("G: sacrifices observed", all.sacrifices > 0, "sacrifices=0");
+    check("G: kings summoned observed", all.kingsSummoned > 0, "kingsSummoned=0");
+    check("G: kings killed observed", all.kingsKilled > 0, "kingsKilled=0");
+    check("G: turns skipped observed", all.turnsSkipped > 0, "turnsSkipped=0");
+    check("G: king summon rejections observed",
+          all.rejectedSummonsKingAlready + all.rejectedSummonsKingNotReady +
+          all.rejectedSummonsBlockedByKing + all.rejectedSummonsOnlyLegendary > 0,
+          "all king rejection counters are zero");
 }
 
 static void sectionH() {
@@ -1498,8 +1688,8 @@ static void sectionH() {
         size_t handBefore = g.player1.hand.size();
         int actionsBefore = g.player1.actionsLeft;
         ActionResult r = g.summonMonster(g.player1, 0);
-        check("H: summon rejects trap card", !r.ok && r.messages.size() == 1 && r.messages[0] == "This is not a monster card!",
-              r.ok ? "ok" : (r.messages.empty() ? "no msg" : r.messages[0]));
+        check("H: summon rejects trap card", !r.ok && hasMessageText(r.messages, "This is not a monster card!"),
+              r.ok ? "ok" : firstMessageText(r.messages));
         check("H: summon trap reject does not lose card", g.player1.handSize() == (int)handBefore && g.player1.fieldSize() == 0,
               "hand=" + std::to_string(g.player1.handSize()) + " field=" + std::to_string(g.player1.fieldSize()));
         check("H: summon trap reject does not consume action", g.player1.actionsLeft == actionsBefore, "actions=" + std::to_string(g.player1.actionsLeft));
@@ -1513,8 +1703,8 @@ static void sectionH() {
         g.player1.field.push_back(makeMonster(12, "M3", TerrainType::Ocean, 1, 100));
         g.player1.hand.push_back(makeMonster(13, "M4", TerrainType::Ocean, 5, 100));
         ActionResult r = g.summonMonster(g.player1, 0);
-        check("H: summon rejects full field", !r.ok && !r.messages.empty() && r.messages[0] == "Field is full (max 3)!",
-              r.ok ? "ok" : (r.messages.empty() ? "no msg" : r.messages[0]));
+        check("H: summon rejects full field", !r.ok && hasMessageText(r.messages, "Field is full (max 3)!"),
+              r.ok ? "ok" : firstMessageText(r.messages));
         check("H: summon full field does not lose card", g.player1.handSize() == 1 && g.player1.fieldSize() == 3,
               "hand=" + std::to_string(g.player1.handSize()) + " field=" + std::to_string(g.player1.fieldSize()));
         AttackDefenseCard* stillThere = asAD(g.player1.hand[0].get());
@@ -1526,7 +1716,7 @@ static void sectionH() {
         Game g = setup();
         g.player1.hand.push_back(makeMonster(20, "Summ", TerrainType::Ocean, 5, 100));
         ActionResult r = g.summonMonster(g.player1, 0);
-        check("H: summon success", r.ok, r.ok ? "" : (r.messages.empty()?"no msg":r.messages[0]));
+        check("H: summon success", r.ok, r.ok ? "" : firstMessageText(r.messages));
         check("H: summon uses action", g.player1.actionsLeft == 2, "actions=" + std::to_string(g.player1.actionsLeft));
         AttackDefenseCard* m = asAD(g.player1.field[0].get());
         check("H: summon sets summonedThisTurn", m && m->summonedThisTurn == true, m ? (m->summonedThisTurn?"true":"false") : "null");
@@ -1540,7 +1730,7 @@ static void sectionH() {
         g.player1.hand.push_back(makeMonster(220, "Summ", TerrainType::Ocean, 5, 100));
         g.player1.hand.push_back(makeMonster(221, "Other", TerrainType::Ocean, 5, 100));
         ActionResult r = g.summonMonster(g.player1, 0);
-        check("H: summon with stocked deck returns ok", r.ok, r.ok ? "" : (r.messages.empty()?"no msg":r.messages[0]));
+        check("H: summon with stocked deck returns ok", r.ok, r.ok ? "" : firstMessageText(r.messages));
         check("H: summon refills hand to exactly 7", g.player1.handSize() == Player::HAND_SIZE,
               "handSize=" + std::to_string(g.player1.handSize()));
         check("H: summon refill leaves 3 cards in deck", g.player1.deck.size() == 3,
@@ -1567,8 +1757,8 @@ static void sectionH() {
         Game g = setup();
         g.player1.hand.push_back(makeMonster(30, "Mon", TerrainType::Ocean, 5, 100));
         ActionResult r = g.placeTrap(g.player1, 0);
-        check("H: placeTrap rejects monster card", !r.ok && !r.messages.empty() && r.messages[0] == "This is not a trap card!",
-              r.ok ? "ok" : (r.messages.empty()?"no msg":r.messages[0]));
+        check("H: placeTrap rejects monster card", !r.ok && !r.messages.empty() && !r.messages.empty() && Localization::get().render(r.messages[0]) == "This is not a trap card!",
+              r.ok ? "ok" : firstMessageText(r.messages));
         check("H: placeTrap reject does not lose card", g.player1.handSize() == 1 && (int)g.player1.traps.size() == 0,
               "hand=" + std::to_string(g.player1.handSize()) + " traps=" + std::to_string(g.player1.traps.size()));
     }
@@ -1580,8 +1770,8 @@ static void sectionH() {
         g.player1.placeTrap(makeMonster(32, "T2", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
         g.player1.hand.push_back(makeMonster(33, "T3", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
         ActionResult r = g.placeTrap(g.player1, 0);
-        check("H: placeTrap rejects 3rd trap", !r.ok && !r.messages.empty() && r.messages[0] == "Trap field is full (max 2)!",
-              r.ok ? "ok" : (r.messages.empty()?"no msg":r.messages[0]));
+        check("H: placeTrap rejects 3rd trap", !r.ok && !r.messages.empty() && !r.messages.empty() && Localization::get().render(r.messages[0]) == "Trap field is full (max 2)!",
+              r.ok ? "ok" : firstMessageText(r.messages));
         check("H: placeTrap 3rd reject does not lose card", g.player1.handSize() == 1 && (int)g.player1.traps.size() == 2,
               "hand=" + std::to_string(g.player1.handSize()) + " traps=" + std::to_string(g.player1.traps.size()));
     }
@@ -1593,7 +1783,7 @@ static void sectionH() {
         g.player1.hand.push_back(makeMonster(260, "Trap", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
         g.player1.hand.push_back(makeMonster(261, "Other", TerrainType::Ocean, 5, 100));
         ActionResult r = g.placeTrap(g.player1, 0);
-        check("H: trap placement with stocked deck returns ok", r.ok, r.ok ? "" : (r.messages.empty()?"no msg":r.messages[0]));
+        check("H: trap placement with stocked deck returns ok", r.ok, r.ok ? "" : firstMessageText(r.messages));
         check("H: trap placement refills hand to exactly 7", g.player1.handSize() == Player::HAND_SIZE,
               "handSize=" + std::to_string(g.player1.handSize()));
         check("H: trap placement refill leaves 3 cards in deck", g.player1.deck.size() == 3,
@@ -1625,13 +1815,13 @@ static void sectionH() {
 
         ActionResult r1 = g.attackMonster(g.player1, g.player2, 0, 0);
         ActionResult r2 = g.attackMonster(g.player1, g.player2, 1, 1);
-        check("H: first monster attack succeeds", r1.ok, r1.ok?"":(r1.messages.empty()?"no msg":r1.messages[0]));
-        check("H: second different monster can attack same turn", r2.ok, r2.ok?"":(r2.messages.empty()?"no msg":r2.messages[0]));
+        check("H: first monster attack succeeds", r1.ok, r1.ok?"":firstMessageText(r1.messages));
+        check("H: second different monster can attack same turn", r2.ok, r2.ok?"":firstMessageText(r2.messages));
 
         g.player1.actionsLeft = 1;
         ActionResult r3 = g.attackMonster(g.player1, g.player2, 0, 1);
-        check("H: same monster cannot attack twice in one turn", !r3.ok && !r3.messages.empty() && r3.messages[0] == "This monster already attacked this turn!",
-              r3.ok?"ok":(r3.messages.empty()?"no msg":r3.messages[0]));
+        check("H: same monster cannot attack twice in one turn", !r3.ok && hasMessageText(r3.messages, "This monster already attacked this turn!"),
+              r3.ok?"ok":firstMessageText(r3.messages));
     }
 
     // attackMonster fails with no actions left
@@ -1641,8 +1831,8 @@ static void sectionH() {
         g.player1.field.push_back(makeMonster(50, "A", TerrainType::Ocean, 10, 100));
         g.player2.field.push_back(makeMonster(51, "D", TerrainType::Ocean, 10, 100));
         ActionResult r = g.attackMonster(g.player1, g.player2, 0, 0);
-        check("H: attackMonster fails with no actions left", !r.ok && !r.messages.empty() && r.messages[0] == "No actions left!",
-              r.ok?"ok":(r.messages.empty()?"no msg":r.messages[0]));
+        check("H: attackMonster fails with no actions left", !r.ok && hasMessageText(r.messages, "No actions left!"),
+              r.ok?"ok":firstMessageText(r.messages));
     }
 
     // attackPlayer fails while the enemy has monsters
@@ -1651,8 +1841,8 @@ static void sectionH() {
         g.player1.field.push_back(makeMonster(60, "A", TerrainType::Ocean, 10, 100));
         g.player2.field.push_back(makeMonster(61, "D", TerrainType::Ocean, 10, 100));
         ActionResult r = g.attackPlayer(g.player1, g.player2, 0);
-        check("H: attackPlayer fails while enemy has monsters", !r.ok && !r.messages.empty() && r.messages[0] == "The enemy still has monsters on the field!",
-              r.ok?"ok":(r.messages.empty()?"no msg":r.messages[0]));
+        check("H: attackPlayer fails while enemy has monsters", !r.ok && hasMessageText(r.messages, "The enemy still has monsters on the field!"),
+              r.ok?"ok":firstMessageText(r.messages));
     }
 
     // attackPlayer fails for a monster with summonedThisTurn
@@ -1662,8 +1852,8 @@ static void sectionH() {
         AttackDefenseCard* m = asAD(g.player1.field[0].get());
         m->summonedThisTurn = true;
         ActionResult r = g.attackPlayer(g.player1, g.player2, 0);
-        check("H: attackPlayer fails for summonedThisTurn monster", !r.ok && !r.messages.empty() && r.messages[0] == "This monster was summoned this turn and cannot attack the player directly!",
-              r.ok?"ok":(r.messages.empty()?"no msg":r.messages[0]));
+        check("H: attackPlayer fails for summonedThisTurn monster", !r.ok && hasMessageText(r.messages, "This monster was summoned this turn and cannot attack the player directly!"),
+              r.ok?"ok":firstMessageText(r.messages));
         check("H: summonedThisTurn direct attack does not consume action", g.player1.actionsLeft == 3, "actions=" + std::to_string(g.player1.actionsLeft));
     }
 
@@ -1672,7 +1862,7 @@ static void sectionH() {
         Game g = setup(TerrainType::Ocean);
         g.player1.hand.push_back(makeMonster(80, "A", TerrainType::Ocean, 50, 100));
         ActionResult sres = g.summonMonster(g.player1, 0);
-        check("H: summon before direct attack setup ok", sres.ok, sres.ok?"":(sres.messages.empty()?"no msg":sres.messages[0]));
+        check("H: summon before direct attack setup ok", sres.ok, sres.ok?"":firstMessageText(sres.messages));
         AttackDefenseCard* m = asAD(g.player1.field[0].get());
         check("H: summonedThisTurn set on summon", m && m->summonedThisTurn, "flag missing");
 
@@ -1684,7 +1874,7 @@ static void sectionH() {
               m ? (std::string(m->summonedThisTurn?"summoned":"") + (m->hasAttackedThisTurn?"attacked":"")) : "null");
 
         ActionResult r = g.attackPlayer(g.player1, g.player2, 0);
-        check("H: direct attack works after next beginTurn", r.ok, r.ok?"":(r.messages.empty()?"no msg":r.messages[0]));
+        check("H: direct attack works after next beginTurn", r.ok, r.ok?"":firstMessageText(r.messages));
         check("H: direct attack dealt expected damage", g.player2.hp == 200 - expectedPercentDamage(50, g.terrain.getBonusPercent(TerrainType::Ocean)),
               "hp=" + std::to_string(g.player2.hp));
     }
@@ -1726,7 +1916,7 @@ static void sectionH() {
         g.player2.hp = 5;
         g.player1.field.push_back(makeMonster(100, "Big", TerrainType::Ocean, 100, 100));
         ActionResult r = g.attackPlayer(g.player1, g.player2, 0);
-        check("H: direct attack can defeat player", r.ok, r.ok?"":(r.messages.empty()?"no msg":r.messages[0]));
+        check("H: direct attack can defeat player", r.ok, r.ok?"":firstMessageText(r.messages));
         check("H: HP never below 0", g.player2.hp == 0, "hp=" + std::to_string(g.player2.hp));
         check("H: isDefeated true at 0", g.player2.isDefeated(), "isDefeated=" + std::string(g.player2.isDefeated()?"true":"false"));
         check("H: checkGameOver detects defeat", g.checkGameOver() && g.gameOver, "gameOver=" + std::string(g.gameOver?"true":"false"));
@@ -1747,11 +1937,11 @@ static void sectionH() {
         g.player2.placeTrap(makeMonster(111, "Bubble", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
         int hpBefore = g.player2.hp;
         ActionResult r = g.attackPlayer(g.player1, g.player2, 0);
-        check("H: Bubble Shell blocks direct attack in range", r.ok, r.ok?"":(r.messages.empty()?"no msg":r.messages[0]));
+        check("H: Bubble Shell blocks direct attack in range", r.ok, r.ok?"":firstMessageText(r.messages));
         check("H: Bubble Shell direct attack no HP loss", g.player2.hp == hpBefore, "hp=" + std::to_string(g.player2.hp));
         check("H: Bubble Shell consumed on direct attack", g.player2.traps.empty(), "traps=" + std::to_string(g.player2.traps.size()));
         bool hasStopped = false, hasTriggered = false;
-        for (size_t i=0;i<r.messages.size();++i) { if (r.messages[i] == "The attack was stopped by a trap!") hasStopped = true; if (r.messages[i] == "A trap was triggered!") hasTriggered = true; }
+        for (size_t i=0;i<r.messages.size();++i) { std::string t=Localization::get().render(r.messages[i]); if (t == "The attack was stopped by a trap!") hasStopped = true; if (t == "A trap was triggered!") hasTriggered = true; }
         check("H: Bubble Shell direct attack messages", hasStopped && !hasTriggered, "msgs=" + std::to_string(r.messages.size()));
 
         // out of range: damage below 50
@@ -1767,7 +1957,7 @@ static void sectionH() {
         check("H: out-of-range Bubble Shell stays", g2.player2.traps.size() == 1, "traps=" + std::to_string(g2.player2.traps.size()));
     }
 
-    // Agulid lbiḥar steals a qualifying Ocean attacker during a direct attack (monster moves, no HP lost)
+    // Agulid lbiÃ¡Â¸Â¥ar steals a qualifying Ocean attacker during a direct attack (monster moves, no HP lost)
     {
         Game g = setup(TerrainType::Ocean); g.terrain.loadRules("data/terrain_rules.json");
         auto atk = makeMonster(120, "Octo", TerrainType::Ocean, 80, 120, "common");
@@ -1776,14 +1966,14 @@ static void sectionH() {
         g.player2.placeTrap(makeMonster(121, "Ag", TerrainType::Ocean, 0, 0, "legendary", true, "Agulid lbi\xE1\xB8" "\xA5" "ar"));
         int hpBefore = g.player2.hp;
         ActionResult r = g.attackPlayer(g.player1, g.player2, 0);
-        check("H: Agulid direct attack returns ok (action performed)", r.ok, r.ok?"":(r.messages.empty()?"no msg":r.messages[0]));
+        check("H: Agulid direct attack returns ok (action performed)", r.ok, r.ok?"":firstMessageText(r.messages));
         check("H: Agulid direct attack steals monster to defender field", g.player2.fieldSize() == 1 && g.player1.fieldSize() == 0,
               "p2field=" + std::to_string(g.player2.fieldSize()) + " p1field=" + std::to_string(g.player1.fieldSize()));
         check("H: Agulid stolen monster is same object", g.player2.fieldSize() == 1 && g.player2.field[0].get() == atkPtr, "ptr mismatch");
         check("H: Agulid direct attack no HP lost", g.player2.hp == hpBefore, "hp=" + std::to_string(g.player2.hp));
         check("H: Agulid trap consumed on direct attack", g.player2.traps.empty(), "traps=" + std::to_string(g.player2.traps.size()));
         bool hasStopped = false;
-        for (size_t i=0;i<r.messages.size();++i) if (r.messages[i] == "The attack was stopped by a trap!") hasStopped = true;
+        for (size_t i=0;i<r.messages.size();++i) if (Localization::get().render(r.messages[i]) == "The attack was stopped by a trap!") hasStopped = true;
         check("H: Agulid direct attack stopped message", hasStopped, "missing stopped msg");
     }
 
@@ -1798,12 +1988,12 @@ static void sectionH() {
         g.player1.field.push_back(std::move(m1));
         g.player1.field.push_back(std::move(m2));
         g.player1.field.push_back(std::move(m3));
-        std::vector<std::string> msgs = g.removeDeadMonsters(g.player1);
+        std::vector<Message> msgs = g.removeDeadMonsters(g.player1);
         check("H: removeDeadMonsters removes only dead", g.player1.fieldSize() == 1, "field=" + std::to_string(g.player1.fieldSize()));
         AttackDefenseCard* survivor = asAD(g.player1.field[0].get());
         check("H: removeDeadMonsters keeps alive monster", survivor && survivor->name == "Alive", survivor?survivor->name:"null");
         bool hasD1=false, hasD2=false;
-        for (size_t i=0;i<msgs.size();++i) { if (msgs[i] == "Dead1 has been defeated!") hasD1=true; if (msgs[i] == "Dead2 has been defeated!") hasD2=true; }
+        for (size_t i=0;i<msgs.size();++i) { std::string t=Localization::get().render(msgs[i]); if (t == "Dead1 has been defeated!") hasD1=true; if (t == "Dead2 has been defeated!") hasD2=true; }
         check("H: removeDeadMonsters returns defeat messages", msgs.size() == 2 && hasD1 && hasD2, "msgs=" + std::to_string(msgs.size()));
     }
 
@@ -1816,11 +2006,11 @@ static void sectionH() {
         g.player2.field.push_back(makeMonster(141, "Def", TerrainType::Ocean, 10, 200));
         int p2HpBefore = g.player2.hp;
         ActionResult r = g.attackMonster(g.player1, g.player2, 0, 0);
-        check("H: attackMonster kills and applies penalty", r.ok, r.ok?"":(r.messages.empty()?"no msg":r.messages[0]));
+        check("H: attackMonster kills and applies penalty", r.ok, r.ok?"":firstMessageText(r.messages));
         check("H: defender field cleared after lethal", g.player2.fieldSize() == 0, "field=" + std::to_string(g.player2.fieldSize()));
         check("H: 10% death penalty applied through Game action", g.player2.hp == p2HpBefore - 20, "hp=" + std::to_string(g.player2.hp) + " expected=" + std::to_string(p2HpBefore - 20));
         bool hasDefeated = false;
-        for (size_t i=0;i<r.messages.size();++i) if (r.messages[i] == "Def has been defeated!") hasDefeated = true;
+        for (size_t i=0;i<r.messages.size();++i) if (Localization::get().render(r.messages[i]) == "Def has been defeated!") hasDefeated = true;
         check("H: defeat message returned through Game action", hasDefeated, "missing");
     }
 
@@ -1972,7 +2162,9 @@ static void sectionH() {
             "=== Turn 1 ===\n"
             "Terrain: Ocean\n"
             "P1 HP: 200 | Hand: 0 | Field: 0 | Deck: 0\n"
-            "P2 HP: 200 | Hand: 0 | Field: 0 | Deck: 1\n";
+            "P1 sacrifices (Ocean): 0/4 rare, 0/3 legendary\n"
+            "P2 HP: 200 | Hand: 0 | Field: 0 | Deck: 1\n"
+            "P2 sacrifices (Ocean): 0/4 rare, 0/3 legendary\n";
         check("H: printState exact output includes Deck counts", captured.str() == expected,
               "output=" + captured.str());
     }
@@ -2019,11 +2211,380 @@ static void sectionH() {
     }
 }
 
-// ---------- Section I: monster abilities ----------
+// ---------- Section L: localization ----------
+
+static std::set<std::string> jsonStringKeys(const nlohmann::json& obj) {
+    std::set<std::string> keys;
+    if (!obj.is_object()) return keys;
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+        if (it.value().is_string()) keys.insert(it.key());
+    }
+    return keys;
+}
+
+static std::multiset<std::string> extractPlaceholders(const std::string& s) {
+    std::multiset<std::string> out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '{') continue;
+        size_t j = i + 1;
+        bool hasDigit = false;
+        while (j < s.size() && s[j] >= '0' && s[j] <= '9') { hasDigit = true; ++j; }
+        if (hasDigit && j < s.size() && s[j] == '}') {
+            out.insert(s.substr(i, j - i + 1));
+            i = j;
+        }
+    }
+    return out;
+}
+
+static bool isAsciiOnly(const std::string& s) {
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (static_cast<unsigned char>(s[i]) > 127) return false;
+    }
+    return true;
+}
+
+static std::vector<std::string> extractUsedLocalizationKeys(const std::string& source) {
+    std::vector<std::string> keys;
+    // tr("...") calls
+    for (size_t i = 0; i + 4 < source.size(); ++i) {
+        if (source.compare(i, 3, "tr(") != 0) continue;
+        size_t j = i + 3;
+        while (j < source.size() && (source[j] == ' ' || source[j] == '\t' || source[j] == '\n' || source[j] == '\r')) ++j;
+        if (j >= source.size() || source[j] != '"') continue;
+        ++j;
+        std::string key;
+        while (j < source.size() && source[j] != '"') { key += source[j]; ++j; }
+        if (j < source.size() && source[j] == '"' && !key.empty()) keys.push_back(key);
+    }
+    // Message literals: {"key", { ... }}
+    for (size_t i = 0; i + 2 < source.size(); ++i) {
+        if (source.compare(i, 2, "{\"") != 0) continue;
+        size_t j = i + 2;
+        std::string key;
+        while (j < source.size() && source[j] != '"') { key += source[j]; ++j; }
+        if (j >= source.size() || source[j] != '"') continue;
+        if (key.find('.') != std::string::npos && key.find(' ') == std::string::npos) {
+            size_t k = j + 1;
+            while (k < source.size() && (source[k] == ' ' || source[k] == '\t' || source[k] == '\n' || source[k] == '\r')) ++k;
+            if (k < source.size() && source[k] == ',') keys.push_back(key);
+        }
+    }
+    return keys;
+}
+
 static AttackDefenseCard* addToField(Player& player, std::unique_ptr<Card> card) {
     player.field.push_back(std::move(card));
-    return asAD(player.field.back().get());
+    return dynamic_cast<AttackDefenseCard*>(player.field.back().get());
 }
+
+static void sectionL() {
+    std::cout << "\n== L) LOCALIZATION ==\n";
+
+    // A) basic behavior
+    check("L: tr replaces {0},{1}", Localization::get().tr("msg.loses_hp", {"P2", "10"}) == "P2 loses 10 HP.",
+          Localization::get().tr("msg.loses_hp", {"P2", "10"}));
+    check("L: missing placeholder stays as-is", Localization::get().tr("msg.loses_hp", {"P2"}) == "P2 loses {1} HP.",
+          Localization::get().tr("msg.loses_hp", {"P2"}));
+
+    {
+        fs::path tmp = fs::temp_directory_path() / "game_card_lang_tests_tmp";
+        std::error_code ec; fs::create_directories(tmp, ec);
+        fs::path langDir = tmp / "lang";
+        fs::create_directories(langDir, ec);
+        writeFile(langDir / "en.json",
+            "{\n"
+            "  \"meta\": {\"code\":\"en\", \"menuName\":\"English\"},\n"
+            "  \"strings\": {\"hello\":\"Hello {0}\", \"only_en\":\"English only\"}\n"
+            "}\n");
+        writeFile(langDir / "ary.json",
+            "{\n"
+            "  \"meta\": {\"code\":\"ary\", \"menuName\":\"Darija\"},\n"
+            "  \"strings\": {\"hello\":\"Salam {0}\"}\n"
+            "}\n");
+        writeFile(langDir / "broken.json", "{ not valid json");
+
+        Localization& loc = Localization::get();
+        bool fb = loc.loadFallback((langDir / "en.json").generic_string());
+        bool sel = loc.load((langDir / "ary.json").generic_string());
+        check("L: load fallback + selected", fb && sel, "fb=" + std::string(fb?"1":"0") + " sel=" + std::string(sel?"1":"0"));
+        check("L: selected key used", loc.tr("hello", {"World"}) == "Salam World", loc.tr("hello", {"World"}));
+        check("L: missing key falls back to English", loc.tr("only_en") == "English only", loc.tr("only_en"));
+        check("L: key missing everywhere returns [key]", loc.tr("nope") == "[nope]", loc.tr("nope"));
+        // restore project English for remaining tests
+        loc.loadFallback("data/lang/en.json");
+        loc.load("data/lang/en.json");
+
+        std::vector<LanguageInfo> langs = Localization::discover(langDir.generic_string());
+        bool enFirst = !langs.empty() && langs[0].code == "en";
+        bool hasAry = false;
+        bool hasBroken = false;
+        for (size_t i = 0; i < langs.size(); ++i) {
+            if (langs[i].code == "ary") hasAry = true;
+            if (langs[i].path.find("broken.json") != std::string::npos) hasBroken = true;
+        }
+        check("L: discover returns en first", enFirst, langs.empty() ? "empty" : langs[0].code);
+        check("L: discover includes valid ary", hasAry, "ary missing");
+        check("L: discover skips invalid file", !hasBroken, "broken.json included");
+    }
+
+    // Real data/lang files
+    {
+        // Every key used by main.cpp / Game.hpp / MonsterAbilities.hpp must exist in en.json.
+        // Dynamic keys like "terrain." + name are checked for the 7 terrain names.
+        {
+            nlohmann::json en = nlohmann::json::parse(slurp("data/lang/en.json"), nullptr, false);
+            std::set<std::string> enKeys;
+            if (!en.is_discarded() && en.is_object() && en.contains("strings") && en["strings"].is_object()) {
+                enKeys = jsonStringKeys(en["strings"]);
+            }
+            const char* srcFiles[] = {"src/main.cpp", "src/core/Game.hpp", "src/battle/MonsterAbilities.hpp"};
+            std::set<std::string> used;
+            for (int si = 0; si < 3; ++si) {
+                std::vector<std::string> ks = extractUsedLocalizationKeys(slurp(srcFiles[si]));
+                for (size_t i = 0; i < ks.size(); ++i) {
+                    // Skip dynamic prefix keys (e.g. "terrain." + name) checked separately below.
+                    if (!ks[i].empty() && ks[i][ks[i].size() - 1] == '.') continue;
+                    used.insert(ks[i]);
+                }
+            }
+            std::vector<std::string> missing;
+            for (std::set<std::string>::const_iterator it = used.begin(); it != used.end(); ++it) {
+                if (enKeys.count(*it) == 0) missing.push_back(*it);
+            }
+            std::string missDetail;
+            for (size_t i = 0; i < missing.size() && i < 10; ++i) { if (i) missDetail += ","; missDetail += missing[i]; }
+            check("L: every key used by src exists in en.json", missing.empty(), missDetail);
+
+            const char* terrainNames[] = {"Ocean", "Jungle", "Mountain", "Desert", "Volcano", "Ice", "None"};
+            bool terrainOk = true;
+            std::string terrainMiss;
+            for (int ti = 0; ti < 7; ++ti) {
+                std::string k = std::string("terrain.") + terrainNames[ti];
+                if (enKeys.count(k) == 0) { terrainOk = false; terrainMiss = k; break; }
+            }
+            check("L: terrain.<name> keys exist for all 7 terrains", terrainOk, terrainMiss);
+        }
+
+        std::vector<LanguageInfo> langs = Localization::discover("data/lang");
+        bool enFirst = !langs.empty() && langs[0].code == "en";
+        bool hasAry = false;
+        bool hasAr = false;
+        for (size_t i = 0; i < langs.size(); ++i) {
+            if (langs[i].code == "ary") hasAry = true;
+            if (langs[i].code == "ar") hasAr = true;
+        }
+        check("L: real discover has en first", enFirst, langs.empty() ? "empty" : langs[0].code);
+        check("L: real discover has ary and ar", hasAry && hasAr, "ary=" + std::string(hasAry?"1":"0") + " ar=" + std::string(hasAr?"1":"0"));
+
+        nlohmann::json en = nlohmann::json::parse(slurp("data/lang/en.json"), nullptr, false);
+        check("L: en.json is valid JSON object", !en.is_discarded() && en.is_object(), "invalid JSON");
+        std::set<std::string> enKeys;
+        if (!en.is_discarded() && en.is_object() && en.contains("strings") && en["strings"].is_object()) {
+            enKeys = jsonStringKeys(en["strings"]);
+        }
+        check("L: en.json has strings", !enKeys.empty(), "no keys");
+
+        const std::string codes[] = {"en", "ary", "ar"};
+        for (int c = 0; c < 3; ++c) {
+            const std::string code = codes[c];
+            const std::string path = "data/lang/" + code + ".json";
+            nlohmann::json j = nlohmann::json::parse(slurp(path), nullptr, false);
+            check("L: " + code + ".json valid JSON", !j.is_discarded() && j.is_object(), "invalid JSON");
+            if (j.is_discarded() || !j.is_object()) continue;
+            std::string metaCode = (j.contains("meta") && j["meta"].is_object() && j["meta"].contains("code") && j["meta"]["code"].is_string()) ? j["meta"]["code"].get<std::string>() : "";
+            std::string menuName = (j.contains("meta") && j["meta"].is_object() && j["meta"].contains("menuName") && j["meta"]["menuName"].is_string()) ? j["meta"]["menuName"].get<std::string>() : "";
+            check("L: " + code + " meta.code matches file", metaCode == code, "meta.code='" + metaCode + "'");
+            check("L: " + code + " menuName ASCII-only", !menuName.empty() && isAsciiOnly(menuName), "menuName not ASCII or empty");
+
+            std::set<std::string> keys;
+            if (j.contains("strings") && j["strings"].is_object()) keys = jsonStringKeys(j["strings"]);
+            std::vector<std::string> missing;
+            std::vector<std::string> extra;
+            for (std::set<std::string>::const_iterator it = enKeys.begin(); it != enKeys.end(); ++it) {
+                if (keys.count(*it) == 0) missing.push_back(*it);
+            }
+            for (std::set<std::string>::const_iterator it = keys.begin(); it != keys.end(); ++it) {
+                if (enKeys.count(*it) == 0) extra.push_back(*it);
+            }
+            std::string diff;
+            if (!missing.empty()) { diff += " missing="; for (size_t i = 0; i < missing.size() && i < 8; ++i) { if (i) diff += ","; diff += missing[i]; } }
+            if (!extra.empty()) { diff += " extra="; for (size_t i = 0; i < extra.size() && i < 8; ++i) { if (i) diff += ","; diff += extra[i]; } }
+            check("L: " + code + " key set equals en.json", missing.empty() && extra.empty(), diff.empty() ? "" : diff);
+
+            int placeholderMismatches = 0;
+            std::string phDetail;
+            for (std::set<std::string>::const_iterator it = enKeys.begin(); it != enKeys.end(); ++it) {
+                if (!j.contains("strings") || !j["strings"].is_object()) break;
+                if (!j["strings"].contains(*it) || !j["strings"][*it].is_string()) continue;
+                std::string enVal = en["strings"][*it].get<std::string>();
+                std::string v = j["strings"][*it].get<std::string>();
+                if (extractPlaceholders(enVal) != extractPlaceholders(v)) {
+                    placeholderMismatches++;
+                    if (phDetail.empty()) phDetail = *it;
+                }
+            }
+            check("L: " + code + " placeholders match en.json", placeholderMismatches == 0,
+                  placeholderMismatches == 0 ? "" : ("mismatches=" + std::to_string(placeholderMismatches) + " first=" + phDetail));
+        }
+    }
+
+    // C) English wording protection via Game actions
+    setupEnglishLocalizationForTests();
+    {
+        Player cur("P1", 200);
+        cur.hand.push_back(makeMonster(1, "M1", TerrainType::Ocean, 10, 10));
+        Game g("P1", "P2");
+        ActionResult r = g.summonMonster(cur, 0);
+        check("L: summonMonster English text", r.ok && hasMessageText(r.messages, "Monster summoned!"), firstMessageText(r.messages));
+    }
+    {
+        Player cur("P1", 200);
+        cur.hand.push_back(makeMonster(1, "Trap1", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
+        Game g("P1", "P2");
+        ActionResult r = g.placeTrap(cur, 0);
+        check("L: placeTrap English text", r.ok && hasMessageText(r.messages, "Trap placed!"), firstMessageText(r.messages));
+    }
+    {
+        Player cur("P1", 200);
+        cur.hand.push_back(makeMonster(1, "Trap1", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
+        Game g("P1", "P2");
+        ActionResult r = g.summonMonster(cur, 0);
+        check("L: not monster English text", !r.ok && hasMessageText(r.messages, "This is not a monster card!"), firstMessageText(r.messages));
+    }
+    {
+        Player cur("P1", 200);
+        cur.hand.push_back(makeMonster(1, "M1", TerrainType::Ocean, 10, 10));
+        Game g("P1", "P2");
+        ActionResult r = g.placeTrap(cur, 0);
+        check("L: not trap English text", !r.ok && hasMessageText(r.messages, "This is not a trap card!"), firstMessageText(r.messages));
+    }
+    {
+        Player cur("P1", 200);
+        cur.hand.push_back(makeMonster(4, "M4", TerrainType::Ocean, 10, 10));
+        cur.field.push_back(makeMonster(1, "M1", TerrainType::Ocean, 10, 10));
+        cur.field.push_back(makeMonster(2, "M2", TerrainType::Ocean, 10, 10));
+        cur.field.push_back(makeMonster(3, "M3", TerrainType::Ocean, 10, 10));
+        Game g("P1", "P2");
+        ActionResult r = g.summonMonster(cur, 0);
+        check("L: field full English text", !r.ok && hasMessageText(r.messages, "Field is full (max 3)!"), firstMessageText(r.messages));
+    }
+    {
+        Player cur("P1", 200);
+        cur.hand.push_back(makeMonster(3, "T3", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
+        cur.traps.push_back(makeMonster(1, "T1", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
+        cur.traps.push_back(makeMonster(2, "T2", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
+        Game g("P1", "P2");
+        ActionResult r = g.placeTrap(cur, 0);
+        check("L: trap field full English text", !r.ok && hasMessageText(r.messages, "Trap field is full (max 2)!"), firstMessageText(r.messages));
+    }
+    {
+        Player cur("P1", 200);
+        Player opp("P2", 200);
+        cur.field.push_back(makeMonster(1, "A", TerrainType::Ocean, 10, 100));
+        opp.field.push_back(makeMonster(2, "B", TerrainType::Ocean, 10, 100));
+        asAD(cur.field[0].get())->hasAttackedThisTurn = true;
+        Game g("P1", "P2");
+        ActionResult r = g.attackMonster(cur, opp, 0, 0);
+        check("L: already attacked English text", !r.ok && hasMessageText(r.messages, "This monster already attacked this turn!"), firstMessageText(r.messages));
+    }
+    {
+        Player cur("P1", 200);
+        Player opp("P2", 200);
+        cur.field.push_back(makeMonster(1, "A", TerrainType::Ocean, 10, 100));
+        opp.field.push_back(makeMonster(2, "B", TerrainType::Ocean, 10, 100));
+        Game g("P1", "P2");
+        ActionResult r = g.attackPlayer(cur, opp, 0);
+        check("L: enemy has monsters English text", !r.ok && hasMessageText(r.messages, "The enemy still has monsters on the field!"), firstMessageText(r.messages));
+    }
+    {
+        Player cur("P1", 200);
+        Player opp("P2", 200);
+        cur.field.push_back(makeMonster(1, "A", TerrainType::Ocean, 10, 100));
+        asAD(cur.field[0].get())->summonedThisTurn = true;
+        Game g("P1", "P2");
+        ActionResult r = g.attackPlayer(cur, opp, 0);
+        check("L: summoned this turn English text", !r.ok && hasMessageText(r.messages, "This monster was summoned this turn and cannot attack the player directly!"), firstMessageText(r.messages));
+    }
+    {
+        Player cur("P1", 200);
+        Player opp("P2", 200);
+        cur.field.push_back(makeMonster(1, "A", TerrainType::Ocean, 60, 100));
+        opp.field.push_back(makeMonster(2, "B", TerrainType::Ocean, 10, 100));
+        opp.placeTrap(makeMonster(3, "Bubble", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
+        Game g("P1", "P2"); g.terrain.current = TerrainType::Ocean; // 60 * 105% = 63, in Bubble Shell range
+        ActionResult r = g.attackMonster(cur, opp, 0, 0);
+        check("L: trap triggered English text", r.ok && hasMessageText(r.messages, "A trap was triggered!"), renderMessages(r.messages));
+    }
+    {
+        Player cur("P1", 200);
+        Player opp("P2", 200);
+        cur.field.push_back(makeMonster(1, "A", TerrainType::Ocean, 500, 100));
+        opp.field.push_back(makeMonster(2, "B", TerrainType::Ocean, 10, 10));
+        Game g("P1", "P2"); g.terrain.current = TerrainType::Jungle;
+        ActionResult r = g.attackMonster(cur, opp, 0, 0);
+        check("L: defeated English text", r.ok && hasMessageText(r.messages, "B has been defeated!"), renderMessages(r.messages));
+    }
+    {
+        Player cur("P1", 200);
+        Player opp("P2", 200);
+        cur.field.push_back(makeAbilityMonster(1, "P", TerrainType::Jungle, 10, 100, "common", "Drowning Poison", {{"damage",10},{"turns",2}}));
+        opp.field.push_back(makeMonster(2, "B", TerrainType::Ocean, 10, 100));
+        Game g("P1", "P2"); g.terrain.current = TerrainType::Ocean;
+        ActionResult r = g.attackMonster(cur, opp, 0, 0);
+        check("L: poisoned English text", r.ok && hasMessageText(r.messages, "B is poisoned!"), renderMessages(r.messages));
+    }
+    {
+        Game g("P1", "P2");
+        AttackDefenseCard* m = addToField(g.player1, makeMonster(1, "M", TerrainType::Ocean, 10, 100));
+        m->poisonDamage = 10; m->poisonTurnsLeft = 1;
+        std::vector<Message> msgs = g.startTurn(g.player1);
+        check("L: poison damage English text", hasMessageText(msgs, "M takes 10 poison damage."), renderMessages(msgs));
+    }
+    {
+        Player cur("P1", 200);
+        Player opp("P2", 200);
+        cur.field.push_back(makeMonster(1, "A", TerrainType::Ocean, 60, 100));
+        opp.placeTrap(makeMonster(2, "Bubble", TerrainType::Ocean, 0, 0, "common", true, "Bubble Shell"));
+        Game g("P1", "P2"); g.terrain.current = TerrainType::Ocean; // 60 * 105% = 63, blocked
+        ActionResult r = g.attackPlayer(cur, opp, 0);
+        check("L: stopped by trap English text", r.ok && hasMessageText(r.messages, "The attack was stopped by a trap!"), renderMessages(r.messages));
+    }
+    {
+        Player cur("P1", 200);
+        Player opp("P2", 200);
+        cur.field.push_back(makeMonster(1, "A", TerrainType::Ocean, 50, 100));
+        Game g("P1", "P2"); g.terrain.current = TerrainType::Ocean;
+        ActionResult r = g.attackPlayer(cur, opp, 0);
+        check("L: direct attack English text", r.ok && hasMessageText(r.messages, "A attacks P2 directly!") && hasMessageText(r.messages, "P2 loses 53 HP."), renderMessages(r.messages));
+    }
+    {
+        std::ostringstream capture;
+        std::streambuf* old = std::cout.rdbuf(capture.rdbuf());
+        Game g("P1", "P2"); g.player1.hp = 0;
+        bool over = g.checkGameOver();
+        std::cout.rdbuf(old);
+        check("L: win line English", over && capture.str().find("P2 wins!") != std::string::npos, capture.str());
+    }
+    {
+        std::ostringstream capture;
+        std::streambuf* old = std::cout.rdbuf(capture.rdbuf());
+        Game g("P1", "P2"); g.currentTurn = Game::MAX_ROUNDS + 1;
+        g.player1.hand.push_back(makeMonster(1, "M", TerrainType::Ocean, 10, 10)); // avoid no-actions draw
+        bool draw = g.checkDraw();
+        std::cout.rdbuf(old);
+        check("L: draw round limit English", draw && capture.str().find("Round limit reached - Draw!") != std::string::npos, capture.str());
+    }
+    {
+        std::ostringstream capture;
+        std::streambuf* old = std::cout.rdbuf(capture.rdbuf());
+        Game g("P1", "P2"); // empty hands/fields/decks
+        bool draw = g.checkDraw();
+        std::cout.rdbuf(old);
+        check("L: draw no actions English", draw && capture.str().find("No player can act anymore - Draw!") != std::string::npos, capture.str());
+    }
+}
+
 
 static void sectionI() {
     std::cout << "\n== I) MONSTER ABILITIES ==\n";
@@ -2065,10 +2626,10 @@ static void sectionI() {
                                                                          "Tide Shell", {{"reducePercent", 15}}));
         target->poisonDamage = 10;
         target->poisonTurnsLeft = 1;
-        std::vector<std::string> msgs = MonsterAbilities::tickPoison(owner);
+        std::vector<Message> msgs = MonsterAbilities::tickPoison(owner);
         check("I: poison ignores Tide Shell", target->hp == 90, "hp=" + std::to_string(target->hp));
-        check("I: poison tick message is exact", msgs.size() == 1 && msgs[0] == "PoisonShell takes 10 poison damage.",
-              msgs.empty() ? "no msg" : msgs[0]);
+        check("I: poison tick message is exact", msgs.size() == 1 && Localization::get().render(msgs[0]) == "PoisonShell takes 10 poison damage.",
+              msgs.empty() ? "no msg" : Localization::get().render(msgs[0]));
     }
 
     // 2) Ocean Pressure uses the largest source, rarity-specific values, and adds to terrain.
@@ -2266,19 +2827,19 @@ static void sectionI() {
         AttackDefenseCard* target = addToField(g.player2, makeMonster(72, "Poisoned", TerrainType::Ocean, 10, 100));
         target->poisonDamage = 10;
         target->poisonTurnsLeft = 2;
-        std::vector<std::string> first = g.startTurn(g.player2);
+        std::vector<Message> first = g.startTurn(g.player2);
         check("I: first poison tick removes 10 hp", target->hp == 90 && target->poisonTurnsLeft == 1,
               "hp=" + std::to_string(target->hp) + " turns=" + std::to_string(target->poisonTurnsLeft));
-        std::vector<std::string> second = g.startTurn(g.player2);
+        std::vector<Message> second = g.startTurn(g.player2);
         check("I: second poison tick removes 10 hp", target->hp == 80 && target->poisonTurnsLeft == 0,
               "hp=" + std::to_string(target->hp) + " turns=" + std::to_string(target->poisonTurnsLeft));
-        std::vector<std::string> third = g.startTurn(g.player2);
+        std::vector<Message> third = g.startTurn(g.player2);
         check("I: poison stops after two ticks", target->hp == 80 && third.empty(),
               "hp=" + std::to_string(target->hp) + " msgs=" + std::to_string(third.size()));
         check("I: poison tick messages are returned by startTurn",
               first.size() == 1 && second.size() == 1 &&
-              first[0] == "Poisoned takes 10 poison damage." && second[0] == "Poisoned takes 10 poison damage.",
-              first.empty() || second.empty() ? "missing message" : (first[0] + " / " + second[0]));
+              Localization::get().render(first[0]) == "Poisoned takes 10 poison damage." && Localization::get().render(second[0]) == "Poisoned takes 10 poison damage.",
+              first.empty() || second.empty() ? "missing message" : (Localization::get().render(first[0]) + " / " + Localization::get().render(second[0])));
     }
     {
         Game g("P1", "P2");
@@ -2289,8 +2850,8 @@ static void sectionI() {
                                                  "Drowning Poison", {{"damage", 10}, {"turns", 2}}));
         AttackDefenseCard* target = addToField(g.player2, makeMonster(75, "Victim", TerrainType::Ocean, 10, 1000));
         ActionResult r1 = g.attackMonster(g.player1, g.player2, 0, 0);
-        check("I: first poisoning returns message", r1.ok && r1.messages.size() == 1 && r1.messages[0] == "Victim is poisoned!",
-              r1.messages.empty() ? "no msg" : r1.messages[0]);
+        check("I: first poisoning returns message", r1.ok && r1.messages.size() == 1 && Localization::get().render(r1.messages[0]) == "Victim is poisoned!",
+              r1.messages.empty() ? "no msg" : Localization::get().render(r1.messages[0]));
         target->poisonTurnsLeft = 1;
         ActionResult r2 = g.attackMonster(g.player1, g.player2, 1, 0);
         check("I: second poisoning refreshes to 2 turns without stacking",
@@ -2298,7 +2859,7 @@ static void sectionI() {
               "turns=" + std::to_string(target->poisonTurnsLeft) + " dmg=" + std::to_string(target->poisonDamage));
         bool announcedAgain = false;
         for (size_t i = 0; i < r2.messages.size(); ++i) {
-            if (r2.messages[i] == "Victim is poisoned!") announcedAgain = true;
+            if (Localization::get().render(r2.messages[i]) == "Victim is poisoned!") announcedAgain = true;
         }
         check("I: refresh does not announce a new poisoning", !announcedAgain, "refresh announced");
     }
@@ -2308,12 +2869,12 @@ static void sectionI() {
         target->hp = 50;
         target->poisonDamage = 100;
         target->poisonTurnsLeft = 1;
-        std::vector<std::string> msgs = g.startTurn(g.player2);
+        std::vector<Message> msgs = g.startTurn(g.player2);
         bool deathMessage = false;
         bool tickMessage = false;
         for (size_t i = 0; i < msgs.size(); ++i) {
-            if (msgs[i] == "Doomed has been defeated!") deathMessage = true;
-            if (msgs[i] == "Doomed takes 100 poison damage.") tickMessage = true;
+            if (Localization::get().render(msgs[i]) == "Doomed has been defeated!") deathMessage = true;
+            if (Localization::get().render(msgs[i]) == "Doomed takes 100 poison damage.") tickMessage = true;
         }
         check("I: lethal poison removes the monster and applies 10% penalty",
               g.player2.field.empty() && g.player2.hp == 180,
@@ -2357,7 +2918,353 @@ static void sectionI() {
     }
 }
 
+// ---------- Section K: king rules ----------
+static void sectionK() {
+    std::cout << "\n== K) KING RULES ==\n";
+    const Localization& loc = Localization::get();
+
+    check("K: king sacrifice constants", Game::KING_RARE_SACRIFICES == 4 && Game::KING_LEGENDARY_SACRIFICES == 3,
+          "rare=" + std::to_string(Game::KING_RARE_SACRIFICES) +
+          " legendary=" + std::to_string(Game::KING_LEGENDARY_SACRIFICES));
+    {
+        Player p("P");
+        bool empty = !p.skipNextTurn;
+        for (int i = 0; i < 6; ++i) {
+            empty = empty && p.sacrificedRare[i] == 0 && p.sacrificedLegendary[i] == 0;
+        }
+        check("K: player skip flag and counters start empty", empty, "initial king state not empty");
+    }
+
+    // Exact new wording.
+    check("K: menu.sacrifice wording", loc.tr("menu.sacrifice") == "6. Sacrifice monster", loc.tr("menu.sacrifice"));
+    check("K: prompt.choose_sacrifice_cancel wording",
+          loc.tr("prompt.choose_sacrifice_cancel") == "Choose the monster to sacrifice (0 to cancel): ",
+          loc.tr("prompt.choose_sacrifice_cancel"));
+    check("K: msg.sacrifice_only_rare_legendary wording",
+          loc.tr("msg.sacrifice_only_rare_legendary") == "Only rare and legendary monsters can be sacrificed!",
+          loc.tr("msg.sacrifice_only_rare_legendary"));
+    check("K: msg.sacrifice_king_forbidden wording",
+          loc.tr("msg.sacrifice_king_forbidden") == "A king cannot be sacrificed!",
+          loc.tr("msg.sacrifice_king_forbidden"));
+    check("K: msg.sacrificed wording",
+          loc.tr("msg.sacrificed", {"R", "Ocean", "1", "4", "0", "3"}) ==
+          "R was sacrificed to the Ocean king (1/4 rare, 0/3 legendary).",
+          loc.tr("msg.sacrificed", {"R", "Ocean", "1", "4", "0", "3"}));
+    check("K: msg.king_not_ready wording",
+          loc.tr("msg.king_not_ready", {"4", "3", "Ocean", "3", "2"}) ==
+          "You need to sacrifice 4 rare or 3 legendary Ocean monsters first (now 3/4 rare, 2/3 legendary).",
+          loc.tr("msg.king_not_ready", {"4", "3", "Ocean", "3", "2"}));
+    check("K: msg.king_already wording",
+          loc.tr("msg.king_already") == "You already have a king on the field!",
+          loc.tr("msg.king_already"));
+    check("K: msg.king_summoned wording",
+          loc.tr("msg.king_summoned", {"Atlantic Blue Dragon"}) == "Atlantic Blue Dragon the king rises!",
+          loc.tr("msg.king_summoned", {"Atlantic Blue Dragon"}));
+    check("K: msg.summon_blocked_by_king wording",
+          loc.tr("msg.summon_blocked_by_king") == "You cannot summon monsters while your king is on the field!",
+          loc.tr("msg.summon_blocked_by_king"));
+    check("K: msg.summon_only_legendary wording",
+          loc.tr("msg.summon_only_legendary") ==
+          "While both players have a king, only one legendary monster can be summoned!",
+          loc.tr("msg.summon_only_legendary"));
+    check("K: msg.king_defeated_skip wording",
+          loc.tr("msg.king_defeated_skip", {"P2"}) == "P2's king fell! P2 will skip the next turn.",
+          loc.tr("msg.king_defeated_skip", {"P2"}));
+    check("K: msg.turn_skipped wording",
+          loc.tr("msg.turn_skipped", {"P2"}) == "P2 skips this turn!",
+          loc.tr("msg.turn_skipped", {"P2"}));
+    check("K: state.sacrifices wording",
+          loc.tr("state.sacrifices", {"P1", "Ocean", "1", "4", "2", "3"}) ==
+          "P1 sacrifices (Ocean): 1/4 rare, 2/3 legendary",
+          loc.tr("state.sacrifices", {"P1", "Ocean", "1", "4", "2", "3"}));
+
+    // Sacrifice rejects common, king and terrain None without changing state.
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player1.field.push_back(makeMonster(1, "Common", TerrainType::Ocean, 60, 90));
+        ActionResult r = g.sacrificeMonster(g.player1, 0);
+        check("K: sacrifice rejects common monster",
+              !r.ok && hasMessageText(r.messages, "Only rare and legendary monsters can be sacrificed!"),
+              firstMessageText(r.messages));
+        check("K: rejected common sacrifice changes nothing",
+              g.player1.fieldSize() == 1 && asAD(g.player1.field[0].get())->id == 1 &&
+              g.player1.actionsLeft == 3 && g.player1.sacrificedRare[0] == 0 &&
+              g.player1.sacrificedLegendary[0] == 0 && g.player1.hp == 200,
+              "field=" + std::to_string(g.player1.fieldSize()));
+    }
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player1.field.push_back(makeMonster(2, "King", TerrainType::Ocean, 200, 500, "king"));
+        ActionResult r = g.sacrificeMonster(g.player1, 0);
+        check("K: sacrifice rejects king", !r.ok && hasMessageText(r.messages, "A king cannot be sacrificed!"),
+              firstMessageText(r.messages));
+        check("K: rejected king sacrifice changes nothing",
+              g.player1.fieldSize() == 1 && g.player1.actionsLeft == 3 && !g.player1.skipNextTurn,
+              "field=" + std::to_string(g.player1.fieldSize()));
+    }
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player1.field.push_back(makeMonster(3, "NoneRare", TerrainType::None, 100, 130, "rare"));
+        ActionResult r = g.sacrificeMonster(g.player1, 0);
+        check("K: sacrifice rejects terrain None",
+              !r.ok && hasMessageText(r.messages, "Only rare and legendary monsters can be sacrificed!"),
+              firstMessageText(r.messages));
+        check("K: rejected terrain None sacrifice changes nothing",
+              g.player1.fieldSize() == 1 && g.player1.actionsLeft == 3,
+              "field=" + std::to_string(g.player1.fieldSize()));
+    }
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player1.field.push_back(makeMonster(4, "R", TerrainType::Ocean, 100, 130, "rare"));
+        ActionResult bad = g.sacrificeMonster(g.player1, 5);
+        check("K: sacrifice rejects invalid field index",
+              !bad.ok && hasMessageText(bad.messages, "Invalid choice!"), firstMessageText(bad.messages));
+        g.player1.actionsLeft = 0;
+        ActionResult noAct = g.sacrificeMonster(g.player1, 0);
+        check("K: sacrifice rejects with no actions",
+              !noAct.ok && hasMessageText(noAct.messages, "No actions left!"), firstMessageText(noAct.messages));
+        check("K: invalid/no-action sacrifices keep field and counters",
+              g.player1.fieldSize() == 1 && g.player1.sacrificedRare[0] == 0,
+              "field=" + std::to_string(g.player1.fieldSize()));
+    }
+
+    // Successful sacrifices update the terrain's own counter and cost exactly one action.
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player1.field.push_back(makeMonster(10, "RareOne", TerrainType::Ocean, 100, 130, "rare"));
+        ActionResult r = g.sacrificeMonster(g.player1, 0);
+        check("K: rare sacrifice exact message",
+              r.ok && hasMessageText(r.messages, "RareOne was sacrificed to the Ocean king (1/4 rare, 0/3 legendary)."),
+              renderMessages(r.messages));
+        check("K: rare sacrifice updates Ocean rare counter and consumes one action",
+              g.player1.field.empty() && g.player1.actionsLeft == 2 && g.player1.sacrificedRare[0] == 1 &&
+              g.player1.sacrificedLegendary[0] == 0,
+              "actions=" + std::to_string(g.player1.actionsLeft));
+        check("K: sacrifice applies no death penalty and no defeat message",
+              g.player1.hp == 200 && !hasMessageText(r.messages, "RareOne has been defeated!"),
+              "hp=" + std::to_string(g.player1.hp));
+    }
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player1.field.push_back(makeMonster(11, "LegendOne", TerrainType::Jungle, 150, 180, "legendary"));
+        ActionResult r = g.sacrificeMonster(g.player1, 0);
+        check("K: legendary sacrifice exact message",
+              r.ok && hasMessageText(r.messages, "LegendOne was sacrificed to the Jungle king (0/4 rare, 1/3 legendary)."),
+              renderMessages(r.messages));
+        check("K: legendary sacrifice updates Jungle legendary counter only",
+              g.player1.sacrificedRare[1] == 0 && g.player1.sacrificedLegendary[1] == 1 &&
+              g.player1.sacrificedRare[0] == 0 && g.player1.sacrificedLegendary[0] == 0,
+              "jungleLegendary=" + std::to_string(g.player1.sacrificedLegendary[1]));
+    }
+
+    // King summon requirements and path preference.
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player1.sacrificedRare[0] = 3;
+        g.player1.sacrificedLegendary[0] = 2;
+        g.player1.hand.push_back(makeMonster(100, "Atlantic Blue Dragon", TerrainType::Ocean, 200, 500, "king"));
+        ActionResult r = g.summonMonster(g.player1, 0);
+        check("K: king not ready exact message",
+              !r.ok && hasMessageText(r.messages,
+                  "You need to sacrifice 4 rare or 3 legendary Ocean monsters first (now 3/4 rare, 2/3 legendary)."),
+              firstMessageText(r.messages));
+        check("K: not-ready king keeps hand/counters/action",
+              g.player1.handSize() == 1 && g.player1.field.empty() && g.player1.actionsLeft == 3 &&
+              g.player1.sacrificedRare[0] == 3 && g.player1.sacrificedLegendary[0] == 2,
+              "hand=" + std::to_string(g.player1.handSize()));
+    }
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player1.sacrificedRare[0] = 4;
+        g.player1.hand.push_back(makeMonster(101, "Atlantic Blue Dragon", TerrainType::Ocean, 200, 500, "king"));
+        ActionResult r = g.summonMonster(g.player1, 0);
+        check("K: rare path king summon exact message",
+              r.ok && hasMessageText(r.messages, "Atlantic Blue Dragon the king rises!"), firstMessageText(r.messages));
+        check("K: rare path subtracts exactly 4 and sets summonedThisTurn",
+              g.player1.sacrificedRare[0] == 0 && g.player1.fieldSize() == 1 && g.player1.hand.empty() &&
+              g.player1.actionsLeft == 2 && asAD(g.player1.field[0].get()) &&
+              asAD(g.player1.field[0].get())->summonedThisTurn,
+              "rare=" + std::to_string(g.player1.sacrificedRare[0]));
+    }
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player1.sacrificedRare[0] = 4;
+        g.player1.sacrificedLegendary[0] = 3;
+        g.player1.hand.push_back(makeMonster(102, "Atlantic Blue Dragon", TerrainType::Ocean, 200, 500, "king"));
+        ActionResult r = g.summonMonster(g.player1, 0);
+        check("K: legendary path preferred when both ready",
+              r.ok && g.player1.sacrificedLegendary[0] == 0 && g.player1.sacrificedRare[0] == 4,
+              "rare=" + std::to_string(g.player1.sacrificedRare[0]) +
+              " legendary=" + std::to_string(g.player1.sacrificedLegendary[0]));
+    }
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player1.sacrificedRare[0] = 4;
+        g.player1.field.push_back(makeMonster(103, "Existing King", TerrainType::Ocean, 200, 500, "king"));
+        g.player1.hand.push_back(makeMonster(104, "Second King", TerrainType::Ocean, 200, 500, "king"));
+        ActionResult r = g.summonMonster(g.player1, 0);
+        check("K: no second living king", !r.ok && hasMessageText(r.messages, "You already have a king on the field!"),
+              firstMessageText(r.messages));
+        check("K: rejected second king keeps counters and card",
+              g.player1.sacrificedRare[0] == 4 && g.player1.handSize() == 1 && g.player1.actionsLeft == 3,
+              "hand=" + std::to_string(g.player1.handSize()));
+    }
+
+    // Non-king restrictions depend on living kings on both sides.
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player1.field.push_back(makeMonster(110, "King", TerrainType::Ocean, 200, 500, "king"));
+        g.player1.hand.push_back(makeMonster(111, "Common", TerrainType::Ocean, 60, 90));
+        ActionResult r = g.summonMonster(g.player1, 0);
+        check("K: own king blocks non-king summons",
+              !r.ok && hasMessageText(r.messages, "You cannot summon monsters while your king is on the field!"),
+              firstMessageText(r.messages));
+        check("K: blocked summon loses nothing", g.player1.handSize() == 1 && g.player1.actionsLeft == 3,
+              "hand=" + std::to_string(g.player1.handSize()));
+    }
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player2.field.push_back(makeMonster(112, "Enemy King", TerrainType::Ocean, 200, 500, "king"));
+        g.player1.hand.push_back(makeMonster(113, "Common", TerrainType::Ocean, 60, 90));
+        ActionResult r = g.summonMonster(g.player1, 0);
+        check("K: opponent-only king does not restrict summons",
+              r.ok && hasMessageText(r.messages, "Monster summoned!"), firstMessageText(r.messages));
+    }
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player1.field.push_back(makeMonster(114, "King", TerrainType::Ocean, 200, 500, "king"));
+        g.player2.field.push_back(makeMonster(115, "Enemy King", TerrainType::Ocean, 200, 500, "king"));
+        g.player1.hand.push_back(makeMonster(116, "Common", TerrainType::Ocean, 60, 90));
+        ActionResult r = g.summonMonster(g.player1, 0);
+        check("K: both kings reject non-legendary summons",
+              !r.ok && hasMessageText(r.messages,
+                  "While both players have a king, only one legendary monster can be summoned!"),
+              firstMessageText(r.messages));
+    }
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player1.field.push_back(makeMonster(117, "King", TerrainType::Ocean, 200, 500, "king"));
+        g.player2.field.push_back(makeMonster(118, "Enemy King", TerrainType::Ocean, 200, 500, "king"));
+        g.player1.hand.push_back(makeMonster(119, "Legend", TerrainType::Ocean, 150, 180, "legendary"));
+        ActionResult r = g.summonMonster(g.player1, 0);
+        check("K: both kings allow a lone legendary summon",
+              r.ok && g.player1.fieldSize() == 2 && hasMessageText(r.messages, "Monster summoned!"),
+              firstMessageText(r.messages));
+    }
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.actionsLeft = 3;
+        g.player1.field.push_back(makeMonster(120, "King", TerrainType::Ocean, 200, 500, "king"));
+        g.player1.field.push_back(makeMonster(121, "Extra", TerrainType::Ocean, 60, 90));
+        g.player2.field.push_back(makeMonster(122, "Enemy King", TerrainType::Ocean, 200, 500, "king"));
+        g.player1.hand.push_back(makeMonster(123, "Legend", TerrainType::Ocean, 150, 180, "legendary"));
+        ActionResult r = g.summonMonster(g.player1, 0);
+        check("K: both kings reject legendary while another non-king is on field",
+              !r.ok && hasMessageText(r.messages,
+                  "While both players have a king, only one legendary monster can be summoned!"),
+              firstMessageText(r.messages));
+    }
+
+    // Any death path flags the owner and reports the skipped next turn.
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Jungle;
+        g.player1.actionsLeft = 3;
+        g.player2.actionsLeft = 3;
+        g.player1.field.push_back(makeMonster(130, "Killer", TerrainType::Ocean, 100, 100));
+        g.player2.field.push_back(makeMonster(131, "DoomedKing", TerrainType::Ocean, 200, 10, "king"));
+        ActionResult r = g.attackMonster(g.player1, g.player2, 0, 0);
+        check("K: killed king reports defeat and skip",
+              r.ok && hasMessageText(r.messages, "DoomedKing has been defeated!") &&
+              hasMessageText(r.messages, "P2's king fell! P2 will skip the next turn."),
+              renderMessages(r.messages));
+        check("K: killed king sets only the owner's skip flag and applies the death penalty",
+              g.player2.skipNextTurn && !g.player1.skipNextTurn && g.player2.field.empty() && g.player2.hp == 199,
+              "hp=" + std::to_string(g.player2.hp));
+    }
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        AttackDefenseCard* doomed = addToField(g.player2, makeMonster(132, "PoisonKing", TerrainType::Ocean, 200, 10, "king"));
+        doomed->poisonDamage = 10;
+        doomed->poisonTurnsLeft = 1;
+        std::vector<Message> msgs = g.startTurn(g.player2);
+        check("K: lethal poison on king reports skip",
+              hasMessageText(msgs, "PoisonKing has been defeated!") &&
+              hasMessageText(msgs, "P2's king fell! P2 will skip the next turn."),
+              renderMessages(msgs));
+        check("K: poisoned king death sets skip flag", g.player2.skipNextTurn && g.player2.hp == 199,
+              "hp=" + std::to_string(g.player2.hp));
+    }
+    {
+        Game g("P1", "P2");
+        g.player2.skipNextTurn = true;
+        g.player2.actionsLeft = 0;
+        AttackDefenseCard* survivor = addToField(g.player2, makeMonster(133, "Survivor", TerrainType::Ocean, 60, 90));
+        survivor->poisonTurnsLeft = 2;
+        survivor->hasAttackedThisTurn = true;
+        std::ostringstream captured;
+        std::streambuf* old = std::cout.rdbuf(captured.rdbuf());
+        bool skipped = g.consumeSkipTurn(g.player2);
+        std::cout.rdbuf(old);
+        check("K: consumeSkipTurn prints nothing and clears flag",
+              skipped && !g.player2.skipNextTurn && captured.str().empty(),
+              "output=" + captured.str());
+        check("K: skipped turn does not call startTurn",
+              g.player2.actionsLeft == 0 && survivor->poisonTurnsLeft == 2 && survivor->hasAttackedThisTurn,
+              "actions=" + std::to_string(g.player2.actionsLeft));
+        check("K: consumeSkipTurn is false without a pending skip", !g.consumeSkipTurn(g.player2),
+              "second consume returned true");
+    }
+
+    // printState shows both players' sacrifices on the current terrain.
+    {
+        Game g("P1", "P2");
+        g.terrain.current = TerrainType::Ocean;
+        g.player1.sacrificedRare[0] = 2;
+        g.player2.sacrificedLegendary[0] = 1;
+        std::ostringstream captured;
+        std::streambuf* old = std::cout.rdbuf(captured.rdbuf());
+        g.printState();
+        std::cout.rdbuf(old);
+        check("K: printState includes sacrifice counters",
+              captured.str().find("P1 sacrifices (Ocean): 2/4 rare, 0/3 legendary\n") != std::string::npos &&
+              captured.str().find("P2 sacrifices (Ocean): 0/4 rare, 1/3 legendary\n") != std::string::npos,
+              captured.str());
+    }
+}
+
 int main() {
+    setupEnglishLocalizationForTests();
     std::cout << "=== game-card self tests ===\n";
     std::cout << "Working dir: " << fs::current_path().generic_string() << "\n";
 
@@ -2377,9 +3284,14 @@ int main() {
         sectionD();
         sectionE();
         sectionF(tmp);
-        sectionG();
+        {
+            ScopedSilentCout silenceG;
+            sectionG();
+        }
         sectionH();
         sectionI();
+        sectionK();
+        sectionL();
     } catch (const std::exception& e) {
         fail("UNCAUGHT EXCEPTION", std::string(e.what()));
     } catch (...) {

@@ -1,5 +1,6 @@
 #pragma once
 #include <vector>
+#include <array>
 #include <string>
 #include <memory>
 #include "Deck.hpp"
@@ -19,6 +20,13 @@ public:
 
     // Trap cards placed on the field (max 2)
     std::vector<std::unique_ptr<Card>> traps;
+
+    // True when this player must skip the next turn after their king died
+    bool skipNextTurn = false;
+
+    // Sacrificed monsters per terrain (indexed by static_cast<int>(TerrainType), 0..5)
+    std::array<int, 6> sacrificedRare{};
+    std::array<int, 6> sacrificedLegendary{};
 
     // Maximum monster on filed
     static constexpr int MAX_MONSTERS = 3;

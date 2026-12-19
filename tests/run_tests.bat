@@ -1,5 +1,6 @@
 @echo off
 setlocal EnableExtensions
+chcp 65001 >nul
 
 rem run_tests.bat - build and run the project's self-tests.
 rem Usage: tests\run_tests.bat [nopause]

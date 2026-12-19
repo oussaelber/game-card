@@ -1,45 +1,23 @@
-# AGENTS.md
+## Localization
+- All user-facing text goes through Localization::tr() / Localization::render() (src/core/Localization.hpp); Game/actions return Message {key,args} (no English text in game logic).
+- To add a text: add the key to data/lang/en.json and to every other file in data/lang/ (copy the English text until translated). Placeholders are {0}, {1}, ...
+- Language codes: en, ry (Darija, Latin letters), r (Arabic script, does not display in cmd.exe). Language files are UTF-8 without BOM; menuName must be ASCII-only for all languages.
+- Tests check that all language files have the same keys and the same placeholders as en.json, and that keys used by main.cpp/Game.hpp/MonsterAbilities.hpp exist in en.json (dynamic terrain.<name> keys checked for all 7 terrains).
 
-## Project
-- 1v1 card battle game in C++17; cards are loaded from JSON.
-- Layout: `src/core/` (game/core types), `src/world/` (terrain), `src/battle/` (battle/abilities), `data/cards/` (card JSON files), `data/terrain_rules.json` (terrain bonus table), `include/nlohmann/json.hpp` (single-header JSON dependency), `tests/` (self-test suite).
+## UI
+- Turn menu (numbers unchanged): 1 Summon monster, 2 Place trap, 3 Attack, 4 View hand and field, 5 End turn, 6 Sacrifice monster.
+- Turn banner is printed by Game::beginTurn() (state.turn_banner); main.cpp does not print a separate turn header.
+- State block is printed via Game::printState() (Turn, Terrain, one summary line per player with HP/Hand/Field/Deck, then one sacrifice line per player) at turn start and after a successful action that consumed an action point; it is not reprinted after view or invalid input. "Actions left" is printed after the state block.
+- "View hand and field" shows current hand, current field, then opponent field and does not consume an action.
+- Monsters that already attacked this turn show the localized "already attacked this turn" marker on their field line.
 
-## Build
-- Build command (from project root): `g++ -std=c++17 -Wall -Wextra src/main.cpp -o game.exe`
-- The build must produce **zero warnings**.
-
-## Test
-- Run: `tests\run_tests.bat nopause` (non-interactive). Run it after **every** change in `src/` or `data/` and report the result.
-
-## Safety
-- Never run `game.exe` interactively. Only run it with finite redirected stdin and a 5-second hard timeout, from the project root.
-- Never commit or push unless asked.
-- Never edit `data/cards/*.json` unless asked.
-- Never touch anything outside `D:\game-card`.
-
-## Conventions
-- English code comments, CRLF line endings, UTF-8 without BOM.
-- Keep the existing code style.
-
-## Rules implemented
-- Player HP: 200. 3 actions per turn.
-- Each monster may attack only once per turn (per-card flag `hasAttackedThisTurn`, reset by `Card::onTurnStart()` through `Player::beginTurn()`).
-- A monster may attack the enemy player directly only when the enemy field is empty and it was not summoned this turn (`summonedThisTurn`, reset in `onTurnStart()` together with `hasAttackedThisTurn`).
-- Hand of 7: refilled right when a card leaves it (summon/trap); no per-turn draw.
-- Field slots are separate from the hand: 3 monsters + 2 traps.
-- Damage = `lround(attack * (100 + percent) / 100.0)`, where `percent` is terrain bonus plus monster auras, for monster-vs-monster and direct attacks.
-- A dead monster costs its owner a per-card percent of the monster's `maxHp` (default 10%).
-- Traps are single-use and stay on the field if their conditions are not met; traps also trigger on direct attacks (block/reflect/steal as defined).
-- Reflected damage = the full incoming damage (the 5% is only the chance of reflecting).
-- Terrain bonuses come from `data/terrain_rules.json` (same +5, friendly pairs +2, hostile pairs -5, symmetric).
-- Actions live in `Game` (`summonMonster, placeTrap, attackMonster, attackPlayer, removeDeadMonsters`) and `main.cpp` only handles input/output.
-- Draw only when nobody can act (empty hands and fields) or after 100 rounds; otherwise the game goes on until a player reaches 0 HP.
-
-## Monster abilities
-- Data-driven monster abilities live in `src/battle/MonsterAbilities.hpp`: Ocean Pressure (`commonPercent`, `otherPercent`), Tide Shell (`reducePercent`), Balance (no params), Drowning Poison (`damage`, `turns`), Abyss Command (`attackPercent`), Hunt (`bonusPercent`, `belowHpPercent`).
-- Percent bonuses are additive: `terrain bonus + auras`; damage is `lround(attack * (100 + percent) / 100.0)`. Ocean Pressure and Abyss Command take the largest matching source and do not stack.
-- Tide Shell reduces attack damage (including reflected damage) by `reducePercent`; Balance changes only the target's CURRENT hp; Drowning Poison ignores Tide Shell and never stacks (it refreshes).
-- Every new ability must be added to `MonsterAbilities.hpp`, to the known-ability list in tests, and to this section.
+## King rules
+- Constants live in Game: KING_RARE_SACRIFICES = 4, KING_LEGENDARY_SACRIFICES = 3.
+- Sacrifice accepts only a living non-trap monster on the current player's own field; common, king and terrain None monsters are rejected. Only rare/legendary monsters count, in the counter for their own terrain (0..5); a successful sacrifice costs exactly one action, never applies a death penalty and never prints a defeat message.
+- A king must be summoned from hand on its own terrain's counters: 4 rare or 3 legendary sacrifices. The legendary path is preferred when both are satisfied, and exactly that threshold is subtracted. A living king already on the current player's field blocks another king summon.
+- A non-king summon is restricted only by living kings: if only the current player has one, no non-king summon is allowed; if both players have one, only a legendary monster can be summoned and only when no other living non-king monster is on the current player's field; if only the opponent has one, there is no restriction.
+- Monsters obtained through the stealing trap are exempt: they do not go through Game::summonMonster, so they never trigger or count as a new summon for these king restrictions.
+- When any removeDeadMonsters path removes a king, its owner gets skipNextTurn and a localized king-defeat message is returned. The skipped turn is consumed before playTurn/startTurn by Game::consumeSkipTurn() (clears the flag, returns true, prints nothing); main.cpp/Game::run print tr("msg.turn_skipped", {name}) exactly once when it returns true, do not call startTurn, and do not reset poison or per-turn flags.
 
 ## Not implemented yet (do not implement unless asked)
-- Not implemented yet: king summon/sacrifice rules, other terrains' cards.
+- Not implemented yet: other terrains' cards.

@@ -4,6 +4,7 @@
 #include <vector>
 #include "../core/AttackDefenseCard.hpp"
 #include "../core/Player.hpp"
+#include "../core/Localization.hpp"
 
 // Data-driven monster special abilities. Abilities only affect living monsters on a field.
 class MonsterAbilities {
@@ -89,15 +90,15 @@ public:
 
     // Applies one poison tick to every poisoned monster on the owner's field.
     // Poison ignores Tide Shell and does not remove monsters; Game does that.
-    static std::vector<std::string> tickPoison(Player& owner) {
-        std::vector<std::string> messages;
+    static std::vector<Message> tickPoison(Player& owner) {
+        std::vector<Message> messages;
         for (size_t i = 0; i < owner.field.size(); ++i) {
             AttackDefenseCard* monster = dynamic_cast<AttackDefenseCard*>(owner.field[i].get());
             if (!monster || monster->isTrap || monster->poisonTurnsLeft <= 0) continue;
 
             monster->hp -= monster->poisonDamage;
             monster->poisonTurnsLeft--;
-            messages.push_back(monster->name + " takes " + std::to_string(monster->poisonDamage) + " poison damage.");
+            messages.push_back({"msg.poison_damage", {monster->name, std::to_string(monster->poisonDamage)}});
 
             if (monster->hp <= 0) {
                 monster->hp = 0;
